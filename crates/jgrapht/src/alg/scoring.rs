@@ -20,6 +20,20 @@
 //! [`global_clustering_coefficient`]). [`betweenness_centrality`] returns a [`Betweenness`] result for
 //! vertices and edges. The classes ([`PageRank`], [`BetweennessCentrality`],
 //! [`ApBetweennessCentrality`] with exact arithmetic, ...) implement [`VertexScoringAlgorithm`].
+//!
+//! # Which measure?
+//!
+//! | You ask | Use |
+//! |---|---|
+//! | who has the most connections? | [`degree_centrality`] |
+//! | who is closest to everyone else? | [`closeness_centrality`], [`harmonic_centrality`] (also fine for disconnected graphs) |
+//! | who lies on the most shortest paths (brokers, bottlenecks)? | [`betweenness_centrality`] |
+//! | who is linked to by important vertices? | [`pagerank`], [`eigenvector_centrality`], [`katz_centrality`] |
+//! | how deeply embedded is each vertex in a dense core? | [`coreness`] |
+//! | how clustered is the neighbourhood? | [`local_clustering_coefficients`], [`average_clustering_coefficient`], [`global_clustering_coefficient`] |
+//! | how many triangles? | [`count_triangles`] |
+//!
+//! Betweenness is `O(V E)` and the others are cheaper; on a large graph start with degree or PageRank.
 
 use super::util::Indexed;
 use crate::graph::Graph;

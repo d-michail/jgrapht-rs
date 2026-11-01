@@ -22,6 +22,20 @@
 //! * Biconnectivity: [`biconnectivity`] / [`BiconnectivityInspector`] (articulation points, bridges,
 //!   blocks), [`block_cut_tree`] / [`BlockCutpointGraph`], [`is_biconnected`].
 //! * [`KConnectivityFlowAlgorithm`] decides k-connectivity with maximum flows.
+//!
+//! # Which algorithm?
+//!
+//! | You want | Use |
+//! |---|---|
+//! | the components of an undirected graph | [`connected_components`] |
+//! | to ask "are `u` and `v` connected?" repeatedly | [`ConnectivityInspector`] |
+//! | the strongly connected components of a directed graph | [`strongly_connected_components`] |
+//! | the same with Kosaraju's algorithm, or as an inspector | [`strongly_connected_components_kosaraju`], [`KosarajuStrongConnectivityInspector`], [`GabowStrongConnectivityInspector`] |
+//! | the acyclic graph of the strong components | [`condensation`] |
+//! | single points of failure: articulation points, bridges, blocks | [`biconnectivity`] |
+//! | the tree that relates blocks and cut vertices | [`block_cut_tree`], [`BlockCutpointGraph`] |
+//! | a yes/no answer | [`is_strongly_connected`], [`is_biconnected`], or `graph::props::is_connected` |
+//! | to know whether removing fewer than k vertices disconnects the graph | [`KConnectivityFlowAlgorithm`] |
 
 use super::interfaces::StrongConnectivityAlgorithm;
 use super::util::Indexed;

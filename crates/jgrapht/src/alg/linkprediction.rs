@@ -12,7 +12,18 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
-//! Neighbourhood-based vertex similarity and link prediction scores (direction ignored).
+//! Vertex similarity and link prediction (direction ignored).
+//!
+//! # Which function?
+//!
+//! | You want | Use |
+//! |---|---|
+//! | the similarity of two vertices | [`pair_score`] with a [`Measure`] |
+//! | the likeliest new neighbours of a vertex | [`predict`], best first |
+//! | similarity from the whole structure, not only the neighbourhood | [`simrank`] |
+//!
+//! [`Measure`] chooses the score: common neighbours, Jaccard, Sørensen, Salton, hub promoted and
+//! depressed, preferential attachment, Adamic-Adar, resource allocation, ...
 
 use super::interfaces::LinkPredictionAlgorithm;
 use super::util::Indexed;

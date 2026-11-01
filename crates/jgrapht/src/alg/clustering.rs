@@ -12,7 +12,17 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
-//! Graph clustering.
+//! Graph clustering and community detection.
+//!
+//! # Which algorithm?
+//!
+//! | You want | Use | Notes |
+//! |---|---|---|
+//! | communities, fast, any size | [`label_propagation`] | randomised; takes an `Rng` |
+//! | communities by modularity | [`GreedyModularityAlgorithm`] | deterministic; [`NaiveGreedyModularityAlgorithm`] is the simple reference version |
+//! | `k` clusters by removing the edges with the highest betweenness | [`GirvanNewmanClustering`] | slow on large graphs |
+//! | exactly `k` clusters from a spanning tree | [`k_spanning_tree_clustering`], [`KSpanningTreeClustering`] | |
+//! | to score a given clustering | [`UndirectedModularityMeasurer`] | modularity of a partition |
 
 use super::spanning::kruskal;
 use super::util::Indexed;

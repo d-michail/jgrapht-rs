@@ -55,6 +55,108 @@
 //! assert!(text.contains("p sp 3 2"), "{text}");
 //! # Ok::<(), jgrapht_io::IoError>(())
 //! ```
+//!
+//! # Choosing a format
+//!
+//! | You want | Use |
+//! |---|---|
+//! | to exchange graphs with spreadsheets and scripts | [`csv`] (edge list), [`json`] |
+//! | to draw a graph with Graphviz | [`dot`] export |
+//! | to exchange attributed graphs with Gephi, yEd, NetworkX | [`graphml`], [`gexf`] |
+//! | the smallest text for small unlabelled graphs | [`graph6`] |
+//! | benchmark instances | [`dimacs`], [`tsplib`] |
+//! | a matrix for numeric tools | [`matrix`] export |
+//!
+//! # Reading a graph
+//!
+//! An importer adds what it reads to a graph that you created, so you decide the graph type
+//! (directed, weighted, loops allowed, ...) and the vertex type. The importer must know how to turn
+//! a vertex *name* from the file into your vertex value: either the graph's vertex factory
+//! (which receives a running number) or a factory you install with `set_vertex_factory`.
+//!
+//! ```
+//! use jgrapht::{Graph, UGraph};
+//! use jgrapht_io::csv::{CsvFormat, CsvImporter, CsvParameter};
+//! use jgrapht_io::{GraphImporter, Result};
+//!
+//! let text = "Athens,Patras,215\nAthens,Volos,330\nVolos,Larissa,60\n";
+//!
+//! let mut roads = UGraph::<String>::simple().weighted();
+//! let mut importer = CsvImporter::new(CsvFormat::EdgeList);
+//! importer.set_parameter(CsvParameter::EdgeWeights, true);
+//! importer.set_vertex_factory(|name| name.to_string());
+//! importer.import_str(&mut roads, text)?;
+//!
+//! assert_eq!(roads.vertex_count(), 4);
+//! let road = *roads.edge_between(&"Volos".to_string(), &"Larissa".to_string()).unwrap();
+//! assert_eq!(roads.edge_weight(&road), Some(60.0));
+//! # Ok::<(), jgrapht_io::IoError>(())
+//! ```
+//!
+//! To read a file, pass anything that implements [`std::io::Read`] to `import_graph`:
+//!
+//! ```no_run
+//! use jgrapht::DiGraph;
+//! use jgrapht_io::graphml::GraphMlImporter;
+//! use jgrapht_io::{GraphImporter, Result};
+//! use std::{fs::File, io::BufReader};
+//!
+//! fn main() -> Result<()> {
+//!     let mut graph = DiGraph::<String>::simple();
+//!     let mut importer = GraphMlImporter::new();
+//!     importer.set_vertex_factory(|id| id.to_string());
+//!     importer.import_graph(&mut graph, BufReader::new(File::open("network.graphml")?))?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! A malformed document is an [`IoError::Import`] and never a panic. An importer adds elements as
+//! it reads, so after an error the graph can hold the part read so far; import into a fresh graph
+//! if you need all-or-nothing behaviour.
+//!
+//! # Writing a graph
+//!
+//! An exporter turns each vertex into a string identifier. The default numbers the vertices; pass
+//! your own provider to use names. Attribute providers add labels, colours and other attributes
+//! to vertices and edges. This example writes a Graphviz file with labelled edges:
+//!
+//! ```
+//! use jgrapht::{GraphMutExt, UGraph};
+//! use jgrapht_io::dot::DotExporter;
+//! use jgrapht_io::{Attribute, AttributeMap, AttributeType, GraphExporter, Result};
+//!
+//! let mut roads = UGraph::<&str>::simple().weighted();
+//! roads.add_vertices(["Athens", "Volos"]);
+//! let road = roads.add_weighted_edge(&"Athens", &"Volos", 330.0)?.unwrap();
+//!
+//! let mut exporter = DotExporter::with_vertex_id_provider(|v: &&str| v.to_string());
+//! exporter.set_edge_attribute_provider(move |_| {
+//!     let mut attributes = AttributeMap::new();
+//!     attributes.insert("label".into(), Attribute::new("330 km", AttributeType::String));
+//!     attributes
+//! });
+//! let dot = exporter.export_to_string(&roads)?;
+//! assert!(dot.contains("Athens -- Volos"), "{dot}");
+//! assert!(dot.contains("330 km"), "{dot}");
+//! # let _ = road;
+//! # Ok::<(), jgrapht_io::IoError>(())
+//! ```
+//!
+//! Pipe the text to Graphviz (`dot -Tsvg roads.dot > roads.svg`) to draw it. Exporters fail with
+//! [`IoError::Export`] when the graph cannot be represented in the format (for example a directed
+//! graph in a format for undirected graphs) and with [`IoError::Io`] when the output stream fails.
+//!
+//! # Streaming without a graph
+//!
+//! The event-driven importers (for example [`csv::CsvEventDrivenImporter`]) do not build a graph:
+//! they report each vertex and edge to a callback as it is read. Use them to count, filter or
+//! load into your own structure without the intermediate graph.
+//!
+//! # Errors
+//!
+//! Everything returns [`Result`]. [`IoError`] has a variant for each kind of failure (`Io`,
+//! `Graph`, `Import`, `Export`, `Callback`), so you can distinguish a missing file from a corrupt
+//! one. Failed graph operations keep their [`GraphError`](jgrapht::GraphError) as the source.
 
 #![forbid(unsafe_code)]
 

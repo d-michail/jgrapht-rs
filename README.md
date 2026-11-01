@@ -32,8 +32,21 @@ jgrapht = "1.0.0"
 jgrapht-io = "1.0.0"   # importers and exporters
 ```
 
-The optional `serde` feature of `jgrapht` serializes graphs and results. The documentation starts
-with the [user guide](crates/jgrapht/src/guide.rs) (`cargo doc --open`).
+The optional `serde` feature of `jgrapht` serializes graphs and results.
+
+## Documentation
+
+The API reference is on [docs.rs](https://docs.rs/jgrapht) (`cargo doc --open` builds it locally):
+
+- [Tutorial](https://docs.rs/jgrapht/latest/jgrapht/tutorial/): getting started, custom vertex and
+  edge types, sparse graphs, algorithm conventions.
+- [Cookbook](https://docs.rs/jgrapht/latest/jgrapht/cookbook/): short recipes (components, spanning
+  trees, PageRank, communities, colouring, matching, tours, flows, random graphs).
+- [User guide](https://docs.rs/jgrapht/latest/jgrapht/guide/): concepts, graph types, views,
+  traversals, algorithms, generators, performance and a table for readers who know JGraphT.
+- [jgrapht-io](https://docs.rs/jgrapht-io): reading and writing files.
+
+Every code example in the documentation is compiled and run by `cargo test --doc`.
 
 ## Crates
 

@@ -22,6 +22,19 @@
 //! * [`ChordalityInspector`], [`WeakChordalityInspector`] and [`BergeGraphInspector`] test chordality,
 //!   weak chordality and the Berge property and return certificates (a hole, an antihole).
 //! * [`HowardMinimumMeanCycle`] finds minimum mean cycles.
+//!
+//! # Which algorithm?
+//!
+//! | You want | Use |
+//! |---|---|
+//! | to know whether a directed graph has a cycle | [`CycleDetector`] |
+//! | every elementary cycle of a directed graph | [`JohnsonSimpleCycles`] (fast in practice), [`TarjanSimpleCycles`], [`TiernanSimpleCycles`], [`SzwarcfiterLauerSimpleCycles`], [`HawickJamesSimpleCycles`] |
+//! | a basis of the cycle space | [`PatonCycleBase`], [`StackBFSFundamentalCycleBasis`], [`QueueBFSFundamentalCycleBasis`] |
+//! | an Eulerian cycle | [`HierholzerEulerianCycle`] |
+//! | the shortest closed walk that uses every edge | [`ChinesePostman`] |
+//! | the cycle with the smallest mean weight | [`HowardMinimumMeanCycle`] |
+//! | to test chordality, weak chordality or the Berge property | [`ChordalityInspector`], [`WeakChordalityInspector`], [`BergeGraphInspector`] |
+//! | minimal vertex separators | [`MinimalVertexSeparatorFinder`] |
 
 mod basis;
 mod berge;

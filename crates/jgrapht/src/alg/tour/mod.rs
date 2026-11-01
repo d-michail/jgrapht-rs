@@ -20,6 +20,19 @@
 //! solver is limited to small graphs and says so with
 //! [`GraphError::TooManyVertices`](crate::GraphError::TooManyVertices). Hamiltonian cycle and path
 //! searches (Palmer, backtracking, DAG, Held-Karp) are in `path`.
+//!
+//! # Which algorithm?
+//!
+//! | You want | Use | Notes |
+//! |---|---|---|
+//! | a quick, decent tour | [`NearestNeighborHeuristicTsp`], [`GreedyHeuristicTsp`] | no guarantee |
+//! | a better constructive tour | [`NearestInsertionHeuristicTsp`], [`FarthestInsertionHeuristicTsp`] | |
+//! | a guaranteed bound on a metric instance | [`Christofides`] (1.5), [`TwoApproxMetricTsp`] (2) | triangle inequality required for the bound |
+//! | to improve an existing tour | [`TwoOptHeuristicTsp`] | accepts a starting algorithm |
+//! | the optimum on a small instance | [`HeldKarpTsp`] | exponential; [`GraphError::TooManyVertices`](crate::GraphError::TooManyVertices) when too large |
+//! | a baseline | [`RandomTourTsp`] | |
+//! | a Hamiltonian cycle | [`PalmerHamiltonianCycle`] | graphs that satisfy Ore's property |
+//! | a Hamiltonian path | [`BacktrackingHamiltonianPath`], [`HeldKarpHamiltonianPath`], [`DagHamiltonianPath`] | the last for acyclic digraphs |
 
 mod base;
 mod christofides;

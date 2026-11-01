@@ -21,16 +21,76 @@
     clippy::nonminimal_bool
 )]
 #![deny(missing_docs)]
-//! A Rust port of [JGraphT](https://jgrapht.org).
+//! A graph library for Rust: graph data structures, about two hundred graph algorithms, graph
+//! generators and, with the companion crate [`jgrapht-io`](https://docs.rs/jgrapht-io), import and
+//! export for the common file formats. It is a port of [JGraphT](https://jgrapht.org), the Java
+//! library, redesigned around Rust traits.
 //!
-//! Unlike the Java original, graphs are expressed as *traits*
-//! ([`Graph`], [`DirectedGraph`], [`UndirectedGraph`], [`GraphMut`]) so that
-//! algorithms are written against capabilities and views (subgraphs, reversed
-//! graphs, ...) are plain wrapper types. Vertices and edges are user supplied
-//! values (`Clone + Eq + Hash`).
+//! * **Any vertex and edge type.** Vertices and edges are your own values (`Clone + Eq + Hash`):
+//!   integers, strings, structs. Edges default to [`DefaultEdge`].
+//! * **Graphs are traits.** Algorithms ask for the narrowest capability they need ([`Graph`],
+//!   [`OutgoingGraph`], [`IncomingGraph`], [`IncidenceGraph`], [`DirectedGraph`],
+//!   [`UndirectedGraph`]), so a graph that cannot answer a query is rejected at compile time.
+//! * **Views instead of copies.** Subgraphs, reversed, undirected, weighted and unmodifiable
+//!   views are plain wrapper types that borrow their base graph and cannot go stale.
+//! * **Results are values, errors are types.** Unreachable is `None`, failure is a typed
+//!   [`GraphError`]; no "compute, then call getters".
+//! * **Compact storage when you need it.** [`graph::sparse`] stores integer graphs in compressed
+//!   sparse rows.
+//! * **Optional `serde` support** for graphs, views and results.
 //!
-//! New to the library? Start with the [`guide`] (concepts, graph types, views, traversals,
-//! algorithms, generators, performance and a table for readers who know JGraphT).
+//! # Quick start
+//!
+//! ```
+//! use jgrapht::alg::shortestpath::{Dijkstra, ShortestPathAlgorithm};
+//! use jgrapht::alg::spanning::kruskal;
+//! use jgrapht::*;
+//!
+//! let mut roads = UGraph::<&str>::simple().weighted();
+//! roads.add_vertices(["Athens", "Patras", "Larissa", "Volos"]);
+//! roads.add_weighted_edge(&"Athens", &"Patras", 215.0)?;
+//! roads.add_weighted_edge(&"Athens", &"Larissa", 350.0)?;
+//! roads.add_weighted_edge(&"Larissa", &"Volos", 60.0)?;
+//! roads.add_weighted_edge(&"Athens", &"Volos", 330.0)?;
+//!
+//! let route = Dijkstra::new(&roads).path(&"Patras", &"Volos")?.unwrap();
+//! assert_eq!(route.vertex_list(), ["Patras", "Athens", "Volos"]);
+//! assert_eq!(route.weight(), 545.0);
+//! assert_eq!(kruskal(&roads).weight, 605.0);
+//! # Ok::<(), GraphError>(())
+//! ```
+//!
+//! # Where to start
+//!
+//! | If you want to ... | Read |
+//! |---|---|
+//! | build a first program step by step | [`tutorial::getting_started`] |
+//! | see how a concept works, or how Rust differs from JGraphT | the [`guide`] |
+//! | solve a specific problem (components, PageRank, matching, tours, ...) | the [`cookbook`] |
+//! | pick an algorithm | the tables on the pages of [`alg`] and its modules |
+//! | read or write GraphML, DOT, GML, CSV, JSON, ... | the [`jgrapht-io`](https://docs.rs/jgrapht-io) crate |
+//! | know what each type does | the API reference below |
+//!
+//! # Crate map
+//!
+//! | Module | Contents |
+//! |---|---|
+//! | [`graph`] | the [`Graph`] traits, [`UGraph`] and [`DiGraph`], builders, property tests ([`graph::props`]), compact [`graph::sparse`] and [`graph::map`] graphs |
+//! | [`view`] | [`AsSubgraph`], [`MaskSubgraph`], [`EdgeReversed`], [`AsUndirected`], [`AsWeighted`], [`AsUnweighted`], [`GraphUnion`], [`Unmodifiable`] |
+//! | [`alg`] | the algorithms, one module per area: shortest paths, spanning trees, flows, matching, colouring, cliques, cycles, tours, centrality, clustering, planarity, isomorphism, layouts, ... |
+//! | [`traverse`] | breadth-first, depth-first, topological, closest-first and other iterators, with event listeners |
+//! | [`generate`] | complete, ring, grid, hypercube, named and random graph generators |
+//! | [`walk`] | [`GraphWalk`] (paths, cycles, tours) and [`GraphMapping`] (isomorphisms) |
+//! | [`event`] | change listeners ([`event::Listenable`]) |
+//! | [`error`] | [`GraphError`] and its payload types |
+//! | [`util`] | Java-compatible helpers: heaps, priority queue |
+//!
+//! # Crate features
+//!
+//! * `serde`: `Serialize` and `Deserialize` for graphs, sparse graphs, views, walks and result
+//!   types. Input is validated through the normal mutation rules.
+//!
+//! The crate requires Rust 1.88 or later.
 //!
 //! # Error handling at a glance
 //!
@@ -96,6 +156,7 @@
 pub(crate) mod serde_support;
 
 pub mod alg;
+pub mod cookbook;
 pub mod error;
 pub mod event;
 pub mod generate;
@@ -104,6 +165,7 @@ pub mod graph;
 pub mod graph_type;
 pub mod guide;
 pub mod traverse;
+pub mod tutorial;
 pub mod util;
 pub mod view;
 pub mod walk;

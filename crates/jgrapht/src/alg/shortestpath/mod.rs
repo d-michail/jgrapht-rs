@@ -14,6 +14,56 @@
 
 //! Shortest path algorithms.
 //!
+//! The single-source algorithms implement [`ShortestPathAlgorithm`]: `path(s, t)` gives the route as a
+//! [`GraphWalk`], `path_weight(s, t)` only its weight, and `single_source(s)` all routes from `s` at
+//! once. A target that cannot be reached is `Ok(None)`; an unknown source, a weight the algorithm
+//! cannot handle or a negative cycle is an `Err`.
+//!
+//! # Which algorithm?
+//!
+//! | You have | Use | Notes |
+//! |---|---|---|
+//! | non-negative weights, one source | [`Dijkstra`] | the default; any `rheaps` heap |
+//! | non-negative weights, one source and one target | [`BidirectionalDijkstra`] | searches from both ends |
+//! | a heuristic that never overestimates | [`AStar`], [`BidirectionalAStarShortestPath`] | [`AltAdmissibleHeuristic`] builds one from landmarks |
+//! | negative weights | [`BellmanFord`] | negative cycle is [`GraphError::NegativeCycle`](crate::GraphError::NegativeCycle) |
+//! | no weights (fewest edges) | [`BfsShortestPath`] | or wrap the graph in [`AsUnweighted`](crate::AsUnweighted) |
+//! | all pairs, dense graph | [`FloydWarshallShortestPaths`] | cubic time |
+//! | all pairs, sparse graph, negative weights | [`JohnsonShortestPaths`] | |
+//! | large non-negative graph, many cores | [`DeltaStepping`], [`ParallelDeltaSteppingShortestPath`] | |
+//! | many queries on a road network | [`ContractionHierarchy`], [`TransitNodeRouting`] | pay once to preprocess |
+//! | many sources and many targets | [`DijkstraManyToManyShortestPaths`] | |
+//! | the k best paths | [`YenKShortestPath`], [`EppsteinKShortestPath`] | k loopless paths (Yen), k paths (Eppstein) |
+//! | k edge- or vertex-disjoint paths | [`SuurballeKDisjointShortestPaths`], [`BhandariKDisjointShortestPaths`] | |
+//! | every path between two vertices | [`AllDirectedPaths`] | exponential; bound the length |
+//! | several objectives | [`MartinShortestPath`], [`LabelCorrectingMultiObjectiveShortestPath`] | Pareto-optimal paths |
+//!
+//! # Example
+//!
+//! ```
+//! use jgrapht::alg::shortestpath::{BellmanFord, Dijkstra, ShortestPathAlgorithm};
+//! use jgrapht::*;
+//!
+//! let mut g = DiGraph::<&str>::simple().weighted();
+//! g.add_vertices(["a", "b", "c", "d"]);
+//! for (u, v, w) in [("a", "b", 1.0), ("b", "c", 2.0), ("a", "c", 4.0)] {
+//!     g.add_weighted_edge(&u, &v, w)?;
+//! }
+//!
+//! // One route, as a walk with its edges and weight.
+//! let route = Dijkstra::new(&g).path(&"a", &"c")?.unwrap();
+//! assert_eq!(route.vertex_list(), ["a", "b", "c"]);
+//! assert_eq!(route.weight(), 3.0);
+//!
+//! // `d` is not reachable: `None`, not an infinite distance.
+//! assert_eq!(Dijkstra::new(&g).path_weight(&"a", &"d")?, None);
+//!
+//! // All routes from a source at once; swap in another algorithm with one line.
+//! let tree = BellmanFord::new(&g).single_source(&"a")?;
+//! assert_eq!(tree.weight(&"c"), Some(3.0));
+//! # Ok::<(), GraphError>(())
+//! ```
+//!
 //! Heap-based algorithms ([`Dijkstra`], [`AStar`], [`JohnsonShortestPaths`]) are generic over any
 //! [`rheaps::DecreaseKeyHeap`]; the pairing heap is the default.
 

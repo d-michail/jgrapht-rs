@@ -15,6 +15,18 @@
 //! Graph, subgraph and tree isomorphism.
 //!
 //! The JGraphT inspectors (`VF2GraphIsomorphismInspector`, the AHU tree inspectors, ...).
+//!
+//! # Which inspector?
+//!
+//! | You compare | Use | Notes |
+//! |---|---|---|
+//! | two arbitrary graphs | [`VF2GraphIsomorphismInspector`] | exact; exponential in the worst case |
+//! | a pattern with a subgraph of a larger graph | [`VF2SubgraphIsomorphismInspector`] | induced subgraph |
+//! | two rooted trees | [`AhuRootedTreeIsomorphismInspector`] | linear time |
+//! | two unrooted trees or forests | [`AhuUnrootedTreeIsomorphismInspector`], [`AhuForestIsomorphismInspector`] | |
+//! | a quick test that may be inconclusive | [`ColorRefinementIsomorphismInspector`] | decides forests and graphs with a discrete colouring; otherwise [`IsomorphismUndecidable`] |
+//!
+//! Node and edge equality can be customised with a [`VertexComparator`] and an [`EdgeComparator`].
 
 use crate::graph::IncidenceGraph;
 

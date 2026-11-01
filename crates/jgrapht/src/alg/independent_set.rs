@@ -12,7 +12,12 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
-//! Independent set algorithms (`org.jgrapht.alg.independentset`).
+//! Independent sets of chordal graphs.
+//!
+//! [`ChordalGraphIndependentSetFinder`] computes a maximum independent set of a chordal graph in
+//! polynomial time. For other graphs use [`greedy_independent_set`](crate::alg::clique::greedy_independent_set)
+//! (a fast heuristic) or [`maximum_independent_set`](crate::alg::clique::maximum_independent_set)
+//! (exact, exponential, for small graphs).
 
 use super::cycle::{ChordalityInspector, IterationOrder};
 use crate::graph::IncidenceGraph;

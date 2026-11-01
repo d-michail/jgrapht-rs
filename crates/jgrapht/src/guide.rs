@@ -18,6 +18,10 @@
 //! and query one, views, traversals, algorithms, generators, import and export, and the places
 //! where Rust differs from Java. Every example is compiled and run as a doctest.
 //!
+//! New to graphs or to the crate? The [tutorial](crate::tutorial) builds a program step by step, and
+//! the [cookbook](crate::cookbook) has short recipes for common problems. This guide is the
+//! reference tour.
+//!
 //! 1. [Concepts](#concepts)
 //! 2. [Hello jgrapht](#hello-jgrapht)
 //! 3. [Graph types](#graph-types)

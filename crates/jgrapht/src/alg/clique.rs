@@ -20,6 +20,19 @@
 //! and [`CliqueMinimalSeparatorDecomposition`] decomposes a graph along its clique minimal separators.
 //! [`greedy_independent_set`], [`maximum_independent_set`] and [`is_independent_set`] cover
 //! independent sets.
+//!
+//! # Which algorithm?
+//!
+//! | You want | Use | Notes |
+//! |---|---|---|
+//! | every maximal clique | [`maximal_cliques`] | |
+//! | one largest clique | [`maximum_clique`] | exponential in the worst case |
+//! | the basic or the faster variants of Bron-Kerbosch | [`BronKerboschCliqueFinder`], [`PivotBronKerboschCliqueFinder`], [`DegeneracyBronKerboschCliqueFinder`] | pivoting prunes the search; degeneracy order suits large sparse graphs |
+//! | cliques of a chordal graph | [`ChordalGraphMaxCliqueFinder`] | polynomial and exact |
+//! | to cut a graph along its clique separators | [`CliqueMinimalSeparatorDecomposition`] | |
+//! | a large independent set quickly | [`greedy_independent_set`] | heuristic |
+//! | a largest independent set | [`maximum_independent_set`] | exact, for small graphs |
+//! | a largest independent set of a chordal graph | [`independent_set`](crate::alg::independent_set) | polynomial |
 
 use super::color::ChordalGraphColoring;
 use super::cycle::IterationOrder;

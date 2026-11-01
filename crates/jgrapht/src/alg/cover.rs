@@ -13,6 +13,19 @@
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
 //! Vertex cover.
+//!
+//! A vertex cover contains an endpoint of every edge. Finding a smallest one is NP-hard, so most functions
+//! here are approximations.
+//!
+//! # Which algorithm?
+//!
+//! | You have | Use | Guarantee |
+//! |---|---|---|
+//! | an unweighted graph | [`greedy_vertex_cover`] | heuristic: takes the vertex that covers most uncovered edges |
+//! | an unweighted graph and a worst-case bound | [`two_approximation_vertex_cover`], [`EdgeBasedTwoApproxVertexCover`] | at most twice the optimum |
+//! | vertex weights | [`bar_yehuda_even_vertex_cover`], [`clarkson_vertex_cover`] | at most twice the optimum weight |
+//! | a bipartite graph | [`bipartite_vertex_cover`] | optimal (König's theorem) |
+//! | to check a candidate | [`is_vertex_cover`] | |
 
 use super::matching::{HopcroftKarp, MatchingAlgorithm};
 use super::partition::two_color;

@@ -18,6 +18,36 @@
 //! undirected graph, or a spanning forest if the graph is disconnected. [`minimum_arborescence`] and
 //! [`maximum_arborescence`] compute the Chu-Liu/Edmonds optimum branching of a directed graph.
 //! [`SpanningTreeAlgorithm`] is the trait shared by the class versions.
+//!
+//! # Which algorithm?
+//!
+//! | You have | Use | Notes |
+//! |---|---|---|
+//! | an undirected graph | [`kruskal`] | sorts the edges; a good default, especially on sparse graphs |
+//! | an undirected, dense graph | [`prim`] | grows one tree from a start vertex |
+//! | an undirected graph and parallel hardware | [`boruvka`] | merges components in rounds |
+//! | a directed graph and a root | [`minimum_arborescence`], [`maximum_arborescence`] | Chu-Liu/Edmonds |
+//! | capacity limits on subtrees | [`capacitated`](crate::alg::capacitated) | capacitated spanning trees |
+//! | a subset of terminals to connect | [`steiner`](crate::alg::steiner) | Steiner trees |
+//! | few edges that approximate all distances | [`spanner`](crate::alg::spanner) | greedy spanners |
+//!
+//! On a disconnected graph [`kruskal`], [`prim`] and [`boruvka`] return a spanning forest.
+//!
+//! ```
+//! use jgrapht::alg::spanning::{boruvka, kruskal, prim};
+//! use jgrapht::*;
+//!
+//! let mut g = UGraph::<u32>::simple().weighted();
+//! g.add_vertices(0..4);
+//! for (u, v, w) in [(0, 1, 1.0), (1, 2, 2.0), (0, 2, 4.0), (2, 3, 1.0)] {
+//!     g.add_weighted_edge(&u, &v, w)?;
+//! }
+//! // Different algorithms, the same minimum weight.
+//! assert_eq!(kruskal(&g).weight, 4.0);
+//! assert_eq!(prim(&g).weight, 4.0);
+//! assert_eq!(boruvka(&g).weight, 4.0);
+//! # Ok::<(), GraphError>(())
+//! ```
 
 use super::util::Indexed;
 use crate::graph::{DirectedGraph, Graph};
