@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/jgrapht", "crates/jgrapht-io"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.88"
 license = "EPL-2.0 OR LGPL-2.1-or-later"

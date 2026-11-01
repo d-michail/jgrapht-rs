@@ -28,8 +28,8 @@ Add the crates as dependencies:
 
 ```toml
 [dependencies]
-jgrapht = "1.0.0"
-jgrapht-io = "1.0.0"   # importers and exporters
+jgrapht = "1.0.1"
+jgrapht-io = "1.0.1"   # importers and exporters
 ```
 
 The optional `serde` feature of `jgrapht` serializes graphs and results.
