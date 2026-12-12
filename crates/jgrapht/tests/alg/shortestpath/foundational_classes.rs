@@ -65,6 +65,31 @@ fn bfs_shortest_path_test_all_paths() {
 }
 
 #[test]
+fn bfs_shortest_path_test_all_paths_with_radius() {
+    let (graph, [e12, e13, ..]) = bfs_graph();
+    let paths = BfsShortestPath::new(&graph)
+        .single_source_within(&"v1", 1.0)
+        .unwrap();
+
+    assert!(paths.path(&"v1").unwrap().edge_list().is_empty());
+    assert_eq!(paths.path(&"v2").unwrap().edge_list(), [e12]);
+    assert_eq!(paths.path(&"v3").unwrap().edge_list(), [e13]);
+    // the remaining vertices are farther than the radius
+    assert!(paths.path(&"v4").is_none());
+    assert!(paths.path(&"v5").is_none());
+
+    let source_only = BfsShortestPath::new(&graph)
+        .single_source_within(&"v1", 0.0)
+        .unwrap();
+    assert!(source_only.path(&"v1").is_some() && source_only.path(&"v2").is_none());
+    assert!(
+        BfsShortestPath::new(&graph)
+            .single_source_within(&"v9", 1.0)
+            .is_err()
+    );
+}
+
+#[test]
 fn dijkstra_closest_first_iterator_test_undirected() {
     let mut graph = UGraph::<&str>::pseudo().weighted();
     for vertex in ["1", "2", "3", "4", "5"] {

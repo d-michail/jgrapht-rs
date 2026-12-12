@@ -28,6 +28,8 @@ use std::collections::{HashMap, VecDeque};
 /// # Rust notes
 ///
 /// Fewest-edges paths (edge weights are ignored; a path's weight is its edge count).
+/// [`BfsShortestPath::single_source_within`] limits the search to a radius (JGraphT's
+/// `BFSShortestPath(graph, radius)` constructor).
 pub struct BfsShortestPath<'g, G>(pub &'g G);
 
 impl<'g, G> BfsShortestPath<'g, G> {
@@ -37,8 +39,22 @@ impl<'g, G> BfsShortestPath<'g, G> {
     }
 }
 
-impl<G: OutgoingGraph> ShortestPathAlgorithm<G> for BfsShortestPath<'_, G> {
-    fn single_source(&self, s: &G::Vertex) -> Result<SingleSourcePaths<G::Vertex, G::Edge>> {
+impl<G: OutgoingGraph> BfsShortestPath<'_, G> {
+    /// Shortest paths from `s` to the vertices within `radius` edges of it.
+    ///
+    /// A vertex is expanded only while its distance from `s` is below `radius`, so the result
+    /// holds exactly the vertices at most `radius` edges away when `radius` is a whole number;
+    /// farther vertices are unreachable in the result. A radius of zero (or less) reaches only
+    /// `s`, and [`f64::INFINITY`] gives [`ShortestPathAlgorithm::single_source`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GraphError::VertexNotFound`] if `s` is not a vertex of the graph.
+    pub fn single_source_within(
+        &self,
+        s: &G::Vertex,
+        radius: f64,
+    ) -> Result<SingleSourcePaths<G::Vertex, G::Edge>> {
         let g = self.0;
         if !g.contains_vertex(s) {
             return Err(GraphError::VertexNotFound);
@@ -51,6 +67,10 @@ impl<G: OutgoingGraph> ShortestPathAlgorithm<G> for BfsShortestPath<'_, G> {
         let mut q = VecDeque::from([s]);
         while let Some(v) = q.pop_front() {
             let d = out.dist[v];
+            // the queue is in non-decreasing distance order, so no later vertex is expanded
+            if d >= radius {
+                break;
+            }
             for (e, n) in g.outgoing_of(v) {
                 if !out.dist.contains_key(n) {
                     out.dist.insert(n.clone(), d + 1.0);
@@ -60,5 +80,11 @@ impl<G: OutgoingGraph> ShortestPathAlgorithm<G> for BfsShortestPath<'_, G> {
             }
         }
         Ok(out)
+    }
+}
+
+impl<G: OutgoingGraph> ShortestPathAlgorithm<G> for BfsShortestPath<'_, G> {
+    fn single_source(&self, s: &G::Vertex) -> Result<SingleSourcePaths<G::Vertex, G::Edge>> {
+        self.single_source_within(s, f64::INFINITY)
     }
 }

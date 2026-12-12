@@ -463,3 +463,243 @@ mod label_propagation_clustering_test {
         }
     }
 }
+
+// OverlappingClusteringTest
+mod overlapping_clustering_test {
+    use super::*;
+    use indexmap::IndexSet;
+
+    const FRIENDS: &[(i32, i32)] = &[(0, 2), (0, 3), (0, 4), (1, 0), (3, 4), (3, 5), (4, 5)];
+
+    const SMALL: &[(i32, i32)] = &[
+        (0, 1),
+        (0, 2),
+        (1, 2),
+        (1, 3),
+        (2, 3),
+        (2, 19),
+        (3, 4),
+        (4, 5),
+        (4, 8),
+        (5, 8),
+        (5, 6),
+        (6, 7),
+        (7, 8),
+        (8, 9),
+        (9, 10),
+        (9, 11),
+        (9, 12),
+        (10, 11),
+        (12, 13),
+        (12, 15),
+        (12, 16),
+        (13, 15),
+        (13, 14),
+        (14, 15),
+        (16, 19),
+        (16, 17),
+        (16, 18),
+        (17, 19),
+        (17, 18),
+        (18, 19),
+    ];
+
+    const MEDIUM: &[(i32, i32)] = &[
+        (0, 1),
+        (0, 2),
+        (1, 2),
+        (1, 3),
+        (2, 4),
+        (2, 3),
+        (2, 5),
+        (3, 4),
+        (3, 26),
+        (5, 6),
+        (5, 7),
+        (6, 7),
+        (7, 8),
+        (8, 9),
+        (8, 12),
+        (9, 10),
+        (9, 11),
+        (9, 12),
+        (10, 11),
+        (10, 12),
+        (11, 12),
+        (11, 13),
+        (13, 17),
+        (13, 16),
+        (13, 14),
+        (17, 16),
+        (18, 16),
+        (15, 16),
+        (15, 18),
+        (17, 18),
+        (14, 16),
+        (16, 19),
+        (19, 20),
+        (19, 21),
+        (19, 22),
+        (19, 23),
+        (20, 21),
+        (21, 22),
+        (22, 23),
+        (23, 24),
+        (24, 25),
+        (24, 26),
+        (24, 27),
+        (26, 25),
+        (27, 26),
+    ];
+
+    fn simple(edges: &[(i32, i32)]) -> UGraph<i32> {
+        let mut g = UGraph::<i32>::simple();
+        for &(u, v) in edges {
+            g.add_edge_with_vertices(u, v).unwrap();
+        }
+        g
+    }
+
+    /// A pseudograph on `0..n` with the given edges, as `testSmallGraph` and `testMediumGraph`
+    /// build them.
+    fn pseudo(n: i32, edges: &[(i32, i32)]) -> UGraph<i32> {
+        let mut g = UGraph::<i32>::pseudo();
+        g.add_vertices(0..n);
+        for (u, v) in edges {
+            g.add_edge(u, v).unwrap();
+        }
+        g
+    }
+
+    /// Sets of sets, so that groups compare in any order.
+    fn set_of_sets(groups: &[IndexSet<i32>]) -> HashSet<Vec<i32>> {
+        groups
+            .iter()
+            .map(|group| {
+                let mut members: Vec<i32> = group.iter().copied().collect();
+                members.sort();
+                members
+            })
+            .collect()
+    }
+
+    fn expected(groups: &[&[i32]]) -> HashSet<Vec<i32>> {
+        groups
+            .iter()
+            .map(|group| {
+                let mut members = group.to_vec();
+                members.sort();
+                members
+            })
+            .collect()
+    }
+
+    /// No two clusters are close (|A| - |A ∩ B| <= 1 for the smaller set A), and every vertex
+    /// with a neighbour is in a cluster.
+    fn assert_stable(g: &UGraph<i32>, clusters: &[IndexSet<i32>]) {
+        for (i, a) in clusters.iter().enumerate() {
+            for b in &clusters[i + 1..] {
+                let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+                assert!(small.len() - small.intersection(large).count() > 1);
+            }
+        }
+        for v in g.vertices_cloned() {
+            if g.degree_of(&v) > 0 {
+                assert!(clusters.iter().any(|c| c.contains(&v)), "vertex {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_friendship_groups() {
+        let g = simple(FRIENDS);
+        let groups = OverlappingClustering::new(&g).friendship_groups().unwrap();
+        assert_eq!(groups.len(), 5);
+        assert_eq!(
+            set_of_sets(&groups),
+            expected(&[&[0, 1], &[0, 2], &[0, 3, 4], &[3, 4, 5], &[0, 3, 4, 5]])
+        );
+    }
+
+    #[test]
+    fn test_proper_subset_removal() {
+        let g = simple(FRIENDS);
+        let groups = OverlappingClustering::new(&g)
+            .maximal_friendship_groups()
+            .unwrap();
+        assert_eq!(groups.len(), 3);
+        assert_eq!(
+            set_of_sets(&groups),
+            expected(&[&[0, 1], &[0, 2], &[0, 3, 4, 5]])
+        );
+    }
+
+    #[test]
+    fn test_small_graph() {
+        let g = pseudo(20, SMALL);
+        let clustering = OverlappingClustering::new(&g)
+            .radius(OverlappingClustering::<UGraph<i32>>::DEFAULT_RADIUS)
+            .clustering()
+            .unwrap();
+        assert_stable(&g, clustering.clusters());
+        // JGraphT visits the groups in HashSet order and finds {0, 1, 2, 3, 4},
+        // {2, 16, 17, 18, 19}, {4, 5, 6, 7, 8, 9, 12}, {12, 13, 14, 15, 16} and {9, 10, 11};
+        // this port visits them in the order found (see STATUS.md)
+        assert_eq!(
+            set_of_sets(clustering.clusters()),
+            expected(&[
+                &[0, 1, 2, 3, 4, 19],
+                &[16, 17, 18, 19],
+                &[4, 5, 6, 7, 8, 9],
+                &[12, 13, 14, 15],
+                &[9, 10, 11, 12, 16],
+            ])
+        );
+    }
+
+    #[test]
+    fn test_medium_graph() {
+        let g = pseudo(28, MEDIUM);
+        let clustering = OverlappingClustering::new(&g).clustering().unwrap();
+        assert_stable(&g, clustering.clusters());
+        // JGraphT (HashSet order) finds {5, 6, 7, 8}, {0, 1, 2, 3, 4, 5, 26},
+        // {11, 13, 14, 15, 16, 17, 18, 19}, {23, 24, 25, 26, 27}, {19, 20, 21, 22, 23} and
+        // {8, 9, 10, 11, 12}
+        assert_eq!(
+            set_of_sets(clustering.clusters()),
+            expected(&[
+                &[5, 6, 7, 8],
+                &[0, 1, 2, 3, 4, 5, 26],
+                &[13, 14, 15, 16, 17, 18, 19],
+                &[24, 25, 26, 27],
+                &[19, 20, 21, 22, 23, 24],
+                &[8, 9, 10, 11, 12, 13],
+            ])
+        );
+    }
+
+    #[test]
+    fn test_isolated_vertices_radius_zero_and_directed_graphs() {
+        // an isolated vertex has no friendship group and belongs to no cluster
+        let mut g = simple(&[(0, 1), (1, 2), (2, 0)]);
+        g.add_vertex(3);
+        let clustering = OverlappingClustering::new(&g).clustering().unwrap();
+        assert_eq!(set_of_sets(clustering.clusters()), expected(&[&[0, 1, 2]]));
+        assert_eq!(
+            OverlappingClustering::new(&g)
+                .radius(0)
+                .clustering()
+                .unwrap()
+                .number_clusters(),
+            0
+        );
+
+        // directed egonets follow the edges; their components are weakly connected
+        let mut d = DiGraph::<i32>::simple();
+        for (u, v) in [(0, 1), (0, 2), (2, 1)] {
+            d.add_edge_with_vertices(u, v).unwrap();
+        }
+        let groups = OverlappingClustering::new(&d).friendship_groups().unwrap();
+        assert_eq!(set_of_sets(&groups), expected(&[&[0, 1, 2], &[1, 2]]));
+    }
+}

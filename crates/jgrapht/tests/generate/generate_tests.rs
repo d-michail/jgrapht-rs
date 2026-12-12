@@ -1930,3 +1930,182 @@ mod generator_properties {
         }
     }
 }
+
+// EgonetGraphGeneratorTest
+mod egonet_graph_generator_test {
+    use super::*;
+    use std::collections::HashSet;
+
+    const EGO: i32 = 0;
+    const EDGES: &[(i32, i32)] = &[(0, 2), (0, 3), (0, 4), (1, 0), (3, 4), (3, 5), (4, 5)];
+
+    fn undirected(edges: &[(i32, i32)]) -> UGraph<i32> {
+        let mut g = UGraph::<i32>::simple();
+        for &(u, v) in edges {
+            g.add_edge_with_vertices(u, v).unwrap();
+        }
+        g
+    }
+
+    fn directed(edges: &[(i32, i32)]) -> DiGraph<i32> {
+        let mut g = DiGraph::<i32>::simple();
+        for &(u, v) in edges {
+            g.add_edge_with_vertices(u, v).unwrap();
+        }
+        g
+    }
+
+    fn vertex_set<G: Graph<Vertex = i32>>(g: &G) -> HashSet<i32> {
+        g.vertices_cloned().collect()
+    }
+
+    fn assert_egonet<G: Graph<Vertex = i32>>(egonet: &G, vertices: &[i32], edges: &[(i32, i32)]) {
+        assert_eq!(vertex_set(egonet), vertices.iter().copied().collect());
+        for (u, v) in edges {
+            assert!(egonet.contains_edge_between(u, v), "missing edge {u}-{v}");
+        }
+        assert_eq!(egonet.edge_count(), edges.len());
+    }
+
+    #[test]
+    fn test_undirected_graph() {
+        let g = undirected(EDGES);
+        let mut egonet = UGraph::<i32>::simple();
+        EgonetGraphGenerator::new(&g, EGO)
+            .unwrap()
+            .generate_into(&mut egonet)
+            .unwrap();
+        assert_egonet(
+            &egonet,
+            &[0, 1, 2, 3, 4],
+            &[(0, 2), (0, 3), (0, 4), (3, 4), (1, 0)],
+        );
+    }
+
+    #[test]
+    fn test_directed_graph() {
+        let g = directed(EDGES);
+        let mut egonet = DiGraph::<i32>::simple();
+        EgonetGraphGenerator::new(&g, EGO)
+            .unwrap()
+            .generate_into(&mut egonet)
+            .unwrap();
+        // 1 -> 0 leaves 1, which the ego does not reach
+        assert_egonet(&egonet, &[0, 2, 3, 4], &[(0, 2), (0, 3), (0, 4), (3, 4)]);
+    }
+
+    #[test]
+    fn test_weighted_graph() {
+        let mut g = DiGraph::<i32>::pseudo().weighted();
+        g.add_vertices(0..6);
+        for (u, v, w) in [
+            (0, 2, 2.0),
+            (0, 3, 1.0),
+            (0, 4, 12.0),
+            (1, 0, 4.0),
+            (3, 4, 10.0),
+            (3, 5, 7.0),
+            (4, 5, 8.0),
+        ] {
+            g.add_weighted_edge(&u, &v, w).unwrap();
+        }
+        let mut egonet = DiGraph::<i32>::pseudo().weighted();
+        EgonetGraphGenerator::new(&g, EGO)
+            .unwrap()
+            .generate_into(&mut egonet)
+            .unwrap();
+        // distances count edges, so the heavy edge 0 -> 4 still makes 4 a neighbour
+        assert_egonet(&egonet, &[0, 2, 3, 4], &[(0, 2), (0, 3), (0, 4), (3, 4)]);
+    }
+
+    #[test]
+    fn test_radius() {
+        let g = undirected(EDGES);
+        let mut egonet = UGraph::<i32>::simple();
+        EgonetGraphGenerator::new(&g, EGO)
+            .unwrap()
+            .radius(2)
+            .generate_into(&mut egonet)
+            .unwrap();
+        assert_egonet(
+            &egonet,
+            &[0, 1, 2, 3, 4, 5],
+            &[(0, 2), (0, 3), (0, 4), (3, 4), (3, 5), (4, 5), (1, 0)],
+        );
+
+        let mut ego_only = UGraph::<i32>::simple();
+        EgonetGraphGenerator::new(&g, EGO)
+            .unwrap()
+            .radius(0)
+            .generate_into(&mut ego_only)
+            .unwrap();
+        assert_egonet(&ego_only, &[0], &[]);
+    }
+
+    #[test]
+    fn test_exclude_ego() {
+        let g = undirected(EDGES);
+        let mut egonet = UGraph::<i32>::simple();
+        EgonetGraphGenerator::new(&g, EGO)
+            .unwrap()
+            .include_ego(false)
+            .generate_into(&mut egonet)
+            .unwrap();
+        assert_egonet(&egonet, &[1, 2, 3, 4], &[(3, 4)]);
+    }
+
+    #[test]
+    fn test_old_edges() {
+        let g = undirected(EDGES);
+        let mut weighted = UGraph::<i32>::simple().weighted();
+        for (u, v) in EDGES {
+            weighted.add_edge_with_vertices(*u, *v).unwrap();
+        }
+        let e02 = *weighted.edge_between(&0, &2).unwrap();
+        weighted.set_edge_weight(&e02, 7.5).unwrap();
+
+        let mut egonet = UGraph::<i32>::simple();
+        EgonetGraphGenerator::new(&g, EGO)
+            .unwrap()
+            .generate_into_with_source_edges(&mut egonet)
+            .unwrap();
+        assert_egonet(
+            &egonet,
+            &[0, 1, 2, 3, 4],
+            &[(0, 2), (0, 3), (0, 4), (3, 4), (1, 0)],
+        );
+        // the source edges are used
+        for (u, v) in [(0, 2), (3, 4), (1, 0)] {
+            assert_eq!(g.edge_between(&u, &v), egonet.edge_between(&u, &v));
+        }
+
+        // a weighted target receives the weights of the source edges
+        let mut weighted_egonet = UGraph::<i32>::simple().weighted();
+        EgonetGraphGenerator::new(&weighted, EGO)
+            .unwrap()
+            .generate_into_with_source_edges(&mut weighted_egonet)
+            .unwrap();
+        assert_eq!(weighted_egonet.edge_weight(&e02), Some(7.5));
+    }
+
+    #[test]
+    fn test_missing_ego_and_self_loops() {
+        let g = undirected(EDGES);
+        assert!(matches!(
+            EgonetGraphGenerator::new(&g, 42),
+            Err(GraphError::VertexNotFound)
+        ));
+
+        let mut pseudo = UGraph::<i32>::pseudo();
+        for (u, v) in [(0, 0), (0, 1), (0, 1), (1, 1)] {
+            pseudo.add_edge_with_vertices(u, v).unwrap();
+        }
+        let mut egonet = UGraph::<i32>::pseudo();
+        EgonetGraphGenerator::new(&pseudo, 0)
+            .unwrap()
+            .generate_into(&mut egonet)
+            .unwrap();
+        // self-loops are never copied; parallel edges are
+        assert_egonet(&egonet, &[0, 1], &[(0, 1), (0, 1)]);
+    }
+}

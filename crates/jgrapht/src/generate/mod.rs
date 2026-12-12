@@ -21,10 +21,13 @@
 //! A generator may refuse individual edges (a simple target rejects parallel edges); like JGraphT it
 //! skips them.
 
+mod egonet;
 pub mod named;
 pub mod netgen;
 mod random;
 mod structured;
+
+pub use egonet::EgonetGraphGenerator;
 
 pub use random::{
     BarabasiAlbertForestGenerator, BarabasiAlbertGraphGenerator, DirectedScaleFreeGraphGenerator,

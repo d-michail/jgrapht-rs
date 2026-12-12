@@ -308,7 +308,9 @@ pub trait VertexColoringAlgorithm<V: Clone + Eq + Hash> {
     fn coloring(&self) -> Result<Coloring<V>>;
 }
 
-/// A partition of the vertices into clusters (`ClusteringAlgorithm.Clustering`).
+/// Clusters of vertices (`ClusteringAlgorithm.Clustering`): usually a partition of the vertices,
+/// but overlapping clusters for
+/// [`OverlappingClustering`](crate::alg::clustering::OverlappingClustering).
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clustering<V: Eq + Hash> {
@@ -340,7 +342,9 @@ impl<V: Eq + Hash> Clustering<V> {
 ///
 /// An algorithm that clusters the vertices of a graph (`ClusteringAlgorithm`).
 pub trait ClusteringAlgorithm<V: Eq + Hash + Clone> {
-    /// Partitions the vertices into clusters.
+    /// Groups the vertices into clusters. Most algorithms partition the vertices;
+    /// [`OverlappingClustering`](crate::alg::clustering::OverlappingClustering) returns clusters
+    /// that may share vertices and need not cover every vertex.
     ///
     /// # Errors
     ///

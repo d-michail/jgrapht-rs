@@ -123,7 +123,7 @@ and errors, capability bounds, vertex references, views and snapshots, randomnes
   (greedy, 2-approximations, König), bipartite partitioning
 - **Analysis:** betweenness, closeness, harmonic, degree, PageRank, eigenvector, Katz,
   coreness, clustering coefficients, diameter/radius/center/periphery/girth,
-  link prediction and similarity measures, label propagation, k-spanning-tree clustering
+  link prediction and similarity measures, label propagation, k-spanning-tree and overlapping clustering
 - **Tours & transforms:** nearest-neighbour, insertion, double-tree, Christofides, 2-opt,
   Held–Karp; complement, line graph, edge contraction
 - **Other:** Steiner trees (KMB, Dreyfus–Wagner), greedy spanners, tree decompositions

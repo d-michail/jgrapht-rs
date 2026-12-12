@@ -79,7 +79,7 @@
 //! | [`view`] | [`AsSubgraph`], [`MaskSubgraph`], [`EdgeReversed`], [`AsUndirected`], [`AsWeighted`], [`AsUnweighted`], [`GraphUnion`], [`Unmodifiable`] |
 //! | [`alg`] | the algorithms, one module per area: shortest paths, spanning trees, flows, matching, colouring, cliques, cycles, tours, centrality, clustering, planarity, isomorphism, layouts, ... |
 //! | [`traverse`] | breadth-first, depth-first, topological, closest-first and other iterators, with event listeners |
-//! | [`generate`] | complete, ring, grid, hypercube, named and random graph generators |
+//! | [`generate`] | complete, ring, grid, hypercube, named and random graph generators; complements and egonets of a graph |
 //! | [`walk`] | [`GraphWalk`] (paths, cycles, tours) and [`GraphMapping`] (isomorphisms) |
 //! | [`event`] | change listeners ([`event::Listenable`]) |
 //! | [`error`] | [`GraphError`] and its payload types |

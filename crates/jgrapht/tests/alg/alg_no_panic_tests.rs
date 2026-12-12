@@ -181,3 +181,62 @@ fn invalid_weights_are_reported_not_panicked_on() {
         let _ = prim(g);
     });
 }
+
+/// Overlapping clustering and the egonet generator on random pseudographs, directed and
+/// undirected: they succeed, every cluster holds a vertex and a neighbour of it, no two final
+/// clusters are close, and every vertex with a neighbour other than itself is clustered.
+#[test]
+fn overlapping_clustering_and_egonets_do_not_panic() {
+    use jgrapht::alg::clustering::OverlappingClustering;
+    use jgrapht::alg::interfaces::ClusteringAlgorithm;
+    use jgrapht::generate::EgonetGraphGenerator;
+    use std::collections::HashSet;
+
+    fn check<G: GraphMut<Vertex = usize> + IncidenceGraph>(g: &G, fresh: impl Fn() -> G) {
+        for radius in 0..3 {
+            let clusters = OverlappingClustering::new(g)
+                .radius(radius)
+                .clustering()
+                .expect("valid input")
+                .clusters()
+                .to_vec();
+            if radius == 0 {
+                assert!(clusters.is_empty());
+                continue;
+            }
+            for (i, a) in clusters.iter().enumerate() {
+                assert!(a.len() >= 2);
+                for b in &clusters[i + 1..] {
+                    let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+                    assert!(small.len() - small.intersection(large).count() > 1);
+                }
+            }
+            let clustered: HashSet<usize> = clusters.iter().flatten().copied().collect();
+            for v in g.vertices_cloned() {
+                if g.outgoing_of(&v).any(|(_, &w)| w != v) {
+                    assert!(clustered.contains(&v), "vertex {v} is in no cluster");
+                }
+            }
+            for v in g.vertices_cloned() {
+                let mut egonet = fresh();
+                EgonetGraphGenerator::new(g, v)
+                    .expect("v is a vertex")
+                    .radius(radius)
+                    .generate_into(&mut egonet)
+                    .expect("valid input");
+                assert!(egonet.contains_vertex(&v));
+                assert!(egonet.edges().all(|e| {
+                    let (s, t) = egonet.edge_endpoints(e.borrow()).unwrap();
+                    s != t
+                }));
+            }
+        }
+    }
+
+    sweep("overlapping undirected", undirected, &VALID, |g| {
+        check(g, undirected)
+    });
+    sweep("overlapping directed", directed, &VALID, |g| {
+        check(g, directed)
+    });
+}

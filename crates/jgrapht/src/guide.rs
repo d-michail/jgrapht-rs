@@ -734,8 +734,11 @@
 //! [`generate`](crate::generate) builds well-known graphs into an existing graph: complete,
 //! complete bipartite, empty, linear, ring, star, wheel, grid, hypercube, generalized Petersen,
 //! windmill, named graphs, and random models (Erdős-Rényi G(n,p) and G(n,m), Barabási-Albert,
-//! Watts-Strogatz, scale-free, random regular, Prüfer trees). Every generator implements
-//! [`GraphGenerator`](crate::generate::GraphGenerator).
+//! Watts-Strogatz, scale-free, random regular, Prüfer trees). These implement
+//! [`GraphGenerator`](crate::generate::GraphGenerator). Generators derived from another graph,
+//! [`Complement`](crate::generate::Complement) and the egonet of a vertex
+//! ([`EgonetGraphGenerator`](crate::generate::EgonetGraphGenerator)), copy that graph's vertices
+//! and have a `generate_into` method instead.
 //!
 //! ```
 //! use jgrapht::generate::{Complete, GraphGenerator, Ring};

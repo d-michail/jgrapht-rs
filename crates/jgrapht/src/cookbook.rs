@@ -117,6 +117,9 @@
 //! heuristic, so it takes a random number generator; seed it for reproducible runs.
 //! [`GreedyModularityAlgorithm`](crate::alg::clustering::GreedyModularityAlgorithm) and
 //! [`GirvanNewmanClustering`](crate::alg::clustering::GirvanNewmanClustering) are deterministic alternatives.
+//! When a vertex may belong to several communities,
+//! [`OverlappingClustering`](crate::alg::clustering::OverlappingClustering) returns overlapping
+//! clusters.
 //!
 //! ```
 //! use jgrapht::alg::clustering::label_propagation;

@@ -22,6 +22,7 @@
 //! | communities by modularity | [`GreedyModularityAlgorithm`] | deterministic; [`NaiveGreedyModularityAlgorithm`] is the simple reference version |
 //! | `k` clusters by removing the edges with the highest betweenness | [`GirvanNewmanClustering`] | slow on large graphs |
 //! | exactly `k` clusters from a spanning tree | [`k_spanning_tree_clustering`], [`KSpanningTreeClustering`] | |
+//! | overlapping communities (a vertex may be in several) | [`OverlappingClustering`] | merges the friendship groups of every vertex's egonet; isolated vertices are not clustered |
 //! | to score a given clustering | [`UndirectedModularityMeasurer`] | modularity of a partition |
 
 use super::spanning::kruskal;
@@ -928,5 +929,221 @@ impl<G: IncidenceGraph, R: RandomSource> ClusteringAlgorithm<G::Vertex>
                 .insert(vs[v].clone());
         }
         Ok(Clustering::new(cluster_map.into_values().collect()))
+    }
+}
+
+/// Implementation of the Overlapping Clustering Algorithm.
+///
+/// The algorithm is described in the paper: Bradley S. Rees & Keith B. Gallagher (2010),
+/// Overlapping Community Detection by Collective Friendship Group Inference.
+///
+/// The algorithm is split into three distinct parts: finding friendship groups, removing proper
+/// subsets, and finally merging close sets.
+///
+/// Friendship groups are found by generating the egonet of each vertex (see
+/// [`EgonetGraphGenerator`](crate::generate::EgonetGraphGenerator)) without the ego vertex: each
+/// connected component of that egonet, together with the ego, is a friendship group. Groups that
+/// are a proper subset of another group are removed. Two sets are considered close when, with
+/// $|B| \geq |A|$, the condition $|A| - |A \cap B| \leq 1$ holds; close sets are merged until no
+/// two sets are close.
+///
+/// The clusters may overlap, and a vertex without neighbours belongs to no cluster. In a directed
+/// graph the egonet follows edge directions and its components are weakly connected.
+///
+/// Finding the groups runs one bounded breadth-first search per vertex; removing subsets and
+/// merging compare groups pairwise, so the running time is quadratic in the number of groups.
+///
+/// # Rust notes
+///
+/// The merging step is greedy: each set absorbs the first set close to it, and closeness is not
+/// transitive and changes as sets grow, so the clusters depend on the order in which the groups
+/// are visited. JGraphT finds the friendship groups on a thread pool and visits them in the
+/// iteration order of a `HashSet`, which follows the vertices' hash codes. This port runs
+/// sequentially and visits the groups in the order they are found (vertices in graph order, the
+/// components of each egonet in the order of their first vertex), so its clusters are
+/// deterministic and independent of hashing, but they can differ from JGraphT's on the same
+/// graph. Either way no two final clusters are close. The
+/// intermediate results are available through [`friendship_groups`](Self::friendship_groups) and
+/// [`maximal_friendship_groups`](Self::maximal_friendship_groups).
+///
+/// ```
+/// use jgrapht::alg::clustering::OverlappingClustering;
+/// use jgrapht::alg::interfaces::ClusteringAlgorithm;
+/// use jgrapht::*;
+///
+/// // Two triangles sharing vertex 2.
+/// let mut g = UGraph::<u32>::simple();
+/// for (u, v) in [(0, 1), (1, 2), (2, 0), (2, 3), (3, 4), (4, 2)] {
+///     g.add_edge_with_vertices(u, v)?;
+/// }
+/// let clustering = OverlappingClustering::new(&g).clustering()?;
+/// assert_eq!(clustering.number_clusters(), 2);
+/// // vertex 2 is in both clusters
+/// assert!(clustering.clusters().iter().all(|cluster| cluster.contains(&2)));
+/// # Ok::<(), GraphError>(())
+/// ```
+pub struct OverlappingClustering<'g, G: Graph> {
+    graph: &'g G,
+    radius: usize,
+}
+
+impl<'g, G: OutgoingGraph> OverlappingClustering<'g, G> {
+    /// Default radius of the egonets: the neighbours of each vertex.
+    pub const DEFAULT_RADIUS: usize = 1;
+
+    /// Creates the algorithm with egonets of radius [`Self::DEFAULT_RADIUS`].
+    pub fn new(graph: &'g G) -> Self {
+        OverlappingClustering {
+            graph,
+            radius: Self::DEFAULT_RADIUS,
+        }
+    }
+
+    /// Uses egonets of the given radius (the limit on path length from each vertex). A radius of
+    /// zero finds no groups.
+    pub fn radius(mut self, radius: usize) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    /// The distinct friendship groups: for every vertex, each connected component of its egonet
+    /// without the vertex itself, with the vertex added. They are listed in the order they are
+    /// found: by vertex in graph order, then by the first vertex of each component in distance
+    /// order from the vertex.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GraphError::InvalidGraph`] if the graph has both directed and undirected edges.
+    pub fn friendship_groups(&self) -> Result<Vec<IndexSet<G::Vertex>>> {
+        let mut groups = SetList::default();
+        for ego in self.graph.vertices_cloned() {
+            let egonet = crate::generate::EgonetGraphGenerator::new(self.graph, ego.clone())?
+                .radius(self.radius)
+                .include_ego(false);
+            let vertices = egonet.vertices();
+            let index: HashMap<&G::Vertex, usize> =
+                vertices.iter().enumerate().map(|(i, v)| (v, i)).collect();
+            let mut components = UnionFind::new(vertices.len());
+            for (u, v, _) in egonet.edges(&vertices) {
+                components.union(index[&u], index[&v]);
+            }
+            let mut by_root: IndexMap<usize, IndexSet<G::Vertex>> = IndexMap::new();
+            for (i, v) in vertices.iter().enumerate() {
+                by_root
+                    .entry(components.find(i))
+                    .or_default()
+                    .insert(v.clone());
+            }
+            for mut group in by_root.into_values() {
+                group.insert(ego.clone());
+                groups.insert(group);
+            }
+        }
+        Ok(groups.sets)
+    }
+
+    /// The friendship groups that are not a proper subset of another friendship group.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`friendship_groups`](Self::friendship_groups).
+    pub fn maximal_friendship_groups(&self) -> Result<Vec<IndexSet<G::Vertex>>> {
+        Ok(remove_proper_subsets(self.friendship_groups()?))
+    }
+}
+
+impl<G: OutgoingGraph> ClusteringAlgorithm<G::Vertex> for OverlappingClustering<'_, G> {
+    /// Merges the maximal friendship groups until no two of them are close.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GraphError::InvalidGraph`] if the graph has both directed and undirected edges.
+    fn clustering(&self) -> Result<Clustering<G::Vertex>> {
+        Ok(Clustering::new(merge_close_sets(
+            self.maximal_friendship_groups()?,
+        )))
+    }
+}
+
+/// Distinct vertex sets in insertion order; equal sets (in any element order) are stored once.
+struct SetList<V> {
+    sets: Vec<IndexSet<V>>,
+    by_hash: HashMap<u64, Vec<usize>>,
+}
+
+impl<V> Default for SetList<V> {
+    fn default() -> Self {
+        SetList {
+            sets: Vec::new(),
+            by_hash: HashMap::new(),
+        }
+    }
+}
+
+impl<V: Eq + std::hash::Hash> SetList<V> {
+    fn insert(&mut self, set: IndexSet<V>) {
+        use std::hash::BuildHasher;
+        // an order-independent hash of the elements
+        let hasher = std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default();
+        let key = set
+            .iter()
+            .fold(0u64, |acc, v| acc.wrapping_add(hasher.hash_one(v)));
+        let bucket = self.by_hash.entry(key).or_default();
+        if bucket.iter().all(|&i| self.sets[i] != set) {
+            bucket.push(self.sets.len());
+            self.sets.push(set);
+        }
+    }
+}
+
+/// Keeps the sets that are not a proper subset of another set. The sets are distinct, so a set
+/// is a proper subset of another exactly when it is smaller and contained in it.
+fn remove_proper_subsets<V: Eq + std::hash::Hash>(sets: Vec<IndexSet<V>>) -> Vec<IndexSet<V>> {
+    let keep: Vec<bool> = sets
+        .iter()
+        .map(|a| !sets.iter().any(|b| a.len() < b.len() && a.is_subset(b)))
+        .collect();
+    sets.into_iter()
+        .zip(keep)
+        .filter_map(|(set, keep)| keep.then_some(set))
+        .collect()
+}
+
+/// With `|b| >= |a|`, the sets are close when `|a| - |a ∩ b| <= 1`.
+fn are_close_by<V: Eq + std::hash::Hash>(a: &IndexSet<V>, b: &IndexSet<V>) -> bool {
+    let (a, b) = if a.len() > b.len() { (b, a) } else { (a, b) };
+    a.len() - a.intersection(b).count() <= 1
+}
+
+/// Repeatedly merges each set with the first other set close to it, until a pass
+/// merges nothing (JGraphT's `mergeCloseSets`).
+fn merge_close_sets<V: Eq + std::hash::Hash + Clone>(
+    mut sets: Vec<IndexSet<V>>,
+) -> Vec<IndexSet<V>> {
+    loop {
+        let mut keep = vec![true; sets.len()];
+        let mut merged = false;
+        for i in 0..sets.len() {
+            if !keep[i] {
+                continue;
+            }
+            for j in 0..sets.len() {
+                if i != j && keep[j] && are_close_by(&sets[i], &sets[j]) {
+                    let other = std::mem::take(&mut sets[j]);
+                    sets[i].extend(other);
+                    keep[j] = false;
+                    merged = true;
+                    break;
+                }
+            }
+        }
+        sets = sets
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(set, keep)| keep.then_some(set))
+            .collect();
+        if !merged {
+            return sets;
+        }
     }
 }
