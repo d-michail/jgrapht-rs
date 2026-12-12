@@ -45,6 +45,7 @@ The API reference is on [docs.rs](https://docs.rs/jgrapht) (`cargo doc --open` b
 - [User guide](https://docs.rs/jgrapht/latest/jgrapht/guide/): concepts, graph types, views,
   traversals, algorithms, generators, performance and a table for readers who know JGraphT.
 - [jgrapht-io](https://docs.rs/jgrapht-io): reading and writing files.
+- [Changelog](CHANGELOG.md): what changed in each release.
 
 Every code example in the documentation is compiled and run by `cargo test --doc`.
 

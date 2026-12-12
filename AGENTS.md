@@ -154,6 +154,8 @@ sentinels when Rust can express the contract with traits, enums, `Option` or `Re
 - Targeted tests pass, then the whole workspace once before a pull request; clippy and rustdoc with
   `-D warnings` and `cargo fmt --check` are clean.
 - Status registers change only when fidelity or coverage changed.
+- User-visible changes (additions, behaviour changes, fixes, deprecations) get an entry under the
+  next version in `CHANGELOG.md`.
 
 ### Non-goals
 
