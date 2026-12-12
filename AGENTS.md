@@ -116,8 +116,14 @@ sentinels when Rust can express the contract with traits, enums, `Option` or `Re
 
 - Randomised algorithms take any `RngCore`. Results need not equal Java's for the same seed; test
   properties and correctness, not Java's random stream.
-- Tie-breaking and iteration order follow insertion order. Reproduce Java's `HashSet` order only
-  if a ported test needs it, and record the deviation in the crate's `STATUS.md`.
+- Tie-breaking and iteration order follow insertion order (graph order, or the order in which an
+  algorithm finds things). Results never depend on Java hash codes: do not emulate Java's
+  `HashSet`/`HashMap` iteration, and do not add `with_java_hash`-style options. When JGraphT's
+  result is decided by its hash order (greedy merges, ties), keep the algorithm, use a
+  deterministic order, and adapt the ported test: compare what is order-independent (sets of
+  clusters rather than their order), check the invariants the algorithm guarantees, and assert the
+  port's own result where a concrete expectation is useful, quoting the Java result. Record the
+  deviation in the crate's `STATUS.md`.
 
 ### Serde
 

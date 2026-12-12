@@ -147,9 +147,7 @@ use super::interfaces::{Clustering, ClusteringAlgorithm};
 use super::scoring::{EdgeBetweennessCentrality, OverflowStrategy};
 use crate::graph::{GraphExt, UndirectedGraph};
 use crate::util::OrderedF64;
-use crate::util::java::{
-    RandomSource, java_hash_order, java_hash_set_order, java_shuffle, java_string_hash,
-};
+use crate::util::java::{RandomSource, java_shuffle};
 use crate::view::MaskSubgraph;
 use indexmap::{IndexMap, IndexSet};
 use rheaps::AddressableHeap;
@@ -551,26 +549,25 @@ type Handle = <MaxHeap as AddressableHeap<Reverse<OrderedF64>, (usize, usize)>>:
 ///
 /// Communities are processed in graph vertex order wherever JGraphT iterates Java hash or tree
 /// sets of (integer) vertices, and the result lists them by the position of their representative.
+/// The result does not depend on Java hash codes; where JGraphT's hash order decides between
+/// merges of equal modularity gain, the port can choose a different one.
 pub struct GreedyModularityAlgorithm<'g, G: Graph> {
     graph: &'g G,
-    java_hash: Option<Box<dyn Fn(&G::Vertex) -> i32 + 'g>>,
 }
 
 impl<'g, G: Graph> GreedyModularityAlgorithm<'g, G> {
     /// Create a new clustering algorithm.
     pub fn new(graph: &'g G) -> Self {
-        GreedyModularityAlgorithm {
-            graph,
-            java_hash: None,
-        }
+        GreedyModularityAlgorithm { graph }
     }
 
-    /// Visits the neighbours of a merge in the order JGraphT's `HashSet` does, given the vertices'
-    /// Java `hashCode` (for `Integer` vertices: the value). Without it neighbours are visited in
-    /// graph order, which differs from Java once vertex values exceed the hash table size; ties
-    /// between equal modularity gains are then resolved differently.
-    pub fn with_java_hash(mut self, hash: impl Fn(&G::Vertex) -> i32 + 'g) -> Self {
-        self.java_hash = Some(Box::new(hash));
+    /// Formerly visited the neighbours of a merge in JGraphT's `HashSet` order; it no longer has
+    /// an effect, because results do not depend on Java hash codes.
+    #[deprecated(
+        since = "1.0.2",
+        note = "results no longer depend on Java hash order; remove the call"
+    )]
+    pub fn with_java_hash(self, _hash: impl Fn(&G::Vertex) -> i32 + 'g) -> Self {
         self
     }
 }
@@ -654,15 +651,9 @@ impl<G: IncidenceGraph> ClusteringAlgorithm<G::Vertex> for GreedyModularityAlgor
                     .copied()
                     .filter(|x| !nbrs_i.contains(x))
                     .collect();
-                let ordered = match &self.java_hash {
-                    Some(hash) => java_hash_set_order(first, rest, |&x| hash(&vs[x])),
-                    None => {
-                        let mut all: Vec<usize> = first.into_iter().chain(rest).collect();
-                        all.sort_unstable();
-                        all
-                    }
-                };
-                ordered.into_iter().filter(|&x| x != i && x != j).collect()
+                let mut all: Vec<usize> = first.into_iter().chain(rest).collect();
+                all.sort_unstable();
+                all.into_iter().filter(|&x| x != i && x != j).collect()
             };
             for &k in &all_nbrs {
                 let new_dq_jk = if both.contains(&k) {
@@ -784,7 +775,9 @@ impl<G: IncidenceGraph> ClusteringAlgorithm<G::Vertex> for GreedyModularityAlgor
 /// # Rust notes
 ///
 /// Asynchronous label propagation clustering as in JGraphT (`LabelPropagationClustering`): vertices
-/// in random order adopt the most frequent neighbour label, ties broken at random.
+/// in random order adopt the most frequent neighbour label, ties broken at random. The tied labels
+/// are listed in the order they occur among the neighbours, not in JGraphT's hash order, so a
+/// seed gives different (equally random) choices than in JGraphT.
 pub struct LabelPropagationClustering<'g, G: Graph, R> {
     graph: &'g G,
     max_iterations: usize,
@@ -875,18 +868,13 @@ impl<G: IncidenceGraph, R: RandomSource> ClusteringAlgorithm<G::Vertex>
                 let old = labels[v];
                 let v_count = counts.iter().find(|(l, _)| *l == old).map_or(0, |c| c.1);
                 let max_count = other_max.max(v_count);
-                // Java iterates a HashMap<String, Integer> keyed by the label's decimal string
-                let candidates: Vec<usize> = counts
+                // the most frequent labels, in the order they first occur among the neighbours
+                // (JGraphT iterates a HashMap keyed by the label's string; the choice is uniform
+                // either way)
+                let max_labels: Vec<usize> = counts
                     .iter()
                     .filter(|(_, c)| *c == max_count)
                     .map(|(l, _)| *l)
-                    .collect();
-                let ordered_all = java_hash_order(counts.iter().map(|(l, _)| *l).collect(), |l| {
-                    java_string_hash(&l.to_string())
-                });
-                let max_labels: Vec<usize> = ordered_all
-                    .into_iter()
-                    .filter(|l| candidates.contains(l))
                     .collect();
                 let new_label = max_labels[rng.next_int_bound(max_labels.len())];
                 if new_label != old {

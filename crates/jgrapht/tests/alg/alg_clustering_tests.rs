@@ -367,9 +367,21 @@ fn check_case(case: &Case, clustering: &Clustering<i32>) {
         "{}",
         case.name
     );
+    let canon = |v: Vec<HashSet<i32>>| {
+        let mut v: Vec<Vec<i32>> = v
+            .into_iter()
+            .map(|s| {
+                let mut x: Vec<i32> = s.into_iter().collect();
+                x.sort();
+                x
+            })
+            .collect();
+        v.sort();
+        v
+    };
     assert_eq!(
-        as_sets(clustering),
-        sets(case.expected_clusters),
+        canon(as_sets(clustering)),
+        canon(sets(case.expected_clusters)),
         "{}",
         case.name
     );
@@ -382,10 +394,7 @@ mod greedy_modularity_algorithm_test {
     fn all_cases() {
         for case in GREEDY {
             let c = with_graph!(case, |g| {
-                GreedyModularityAlgorithm::new(&g)
-                    .with_java_hash(|v| *v)
-                    .clustering()
-                    .unwrap()
+                GreedyModularityAlgorithm::new(&g).clustering().unwrap()
             });
             check_case(case, &c);
         }
