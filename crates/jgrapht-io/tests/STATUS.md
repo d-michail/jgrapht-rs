@@ -8,7 +8,7 @@ the complete Java test matrix has not yet been brought across.
 |---|---|---|
 | shared layer | done | all 13 upstream classes audited; attributes and types, structured errors, string/stream importer and exporter traits, event contracts, complete exporter-provider management and stable/configurable integer IDs covered |
 | DIMACS | done | all 23 applicable `IntegerIdProvider`, event-driven importer, graph importer and exporter tests ported with the upstream Mycielski fixtures |
-| CSV / DSV | done | all 32 applicable DSV, importer and exporter tests ported; Visio export, multiline quoting, custom delimiters and every matrix parameter combination covered |
+| CSV / DSV | done | all 37 applicable DSV, importer and exporter tests ported; single records, a missing final line ending and empty input (an error, as upstream), Visio export, multiline quoting, custom delimiters and every matrix parameter combination covered |
 | graph6 / sparse6 / digraph6 | done | all 30 upstream importer/exporter cases ported, including canonical encodings, large named graphs, pseudographs, factories and randomized round trips |
 | JSON | done | all 23 upstream importer/exporter cases ported, including mixed IDs, typed and nested attributes, factories, escapes, null edge collections and custom collection names |
 | GML | done | all 33 upstream importer/exporter cases ported, including attributes and nested lists, singletons, implicit vertices, graphics sections, parameters and reserved-key validation |

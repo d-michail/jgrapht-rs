@@ -250,6 +250,9 @@ impl EventDrivenImporter for CsvEventDrivenImporter {
         let mut text = String::new();
         input.read_to_string(&mut text)?;
         let records = parse_records(&text, self.delimiter)?;
+        if records.is_empty() {
+            return Err(IoError::Import("CSV input is empty".into()));
+        }
         emit(ImportEvent::Start)?;
         let weighted = self.is_parameter(CsvParameter::EdgeWeights);
         let mut seen = HashSet::new();
@@ -312,9 +315,6 @@ impl EventDrivenImporter for CsvEventDrivenImporter {
                 }
             }
             CsvFormat::Matrix => {
-                if records.is_empty() {
-                    return Err(IoError::Import("CSV matrix is empty".into()));
-                }
                 let node_ids = self.is_parameter(CsvParameter::MatrixNodeId);
                 let zero_missing = self.is_parameter(CsvParameter::MatrixZeroWhenNoEdge);
                 let (columns, rows): (Vec<String>, &[Vec<String>]) = if node_ids {

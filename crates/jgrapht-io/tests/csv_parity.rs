@@ -12,11 +12,12 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
-use jgrapht::{DefaultEdge, DiGraph, Graph, GraphMut, GraphMutExt, UGraph};
+use jgrapht::{DefaultEdge, DiGraph, Graph, GraphExt, GraphMut, GraphMutExt, UGraph};
 use jgrapht_io::csv::{
     CsvExporter, CsvFormat, CsvImporter, CsvParameter, VisioExporter, escape_field, unescape_field,
 };
 use jgrapht_io::{GraphExporter, GraphImporter};
+use std::collections::HashSet;
 
 const EDGES: [(usize, usize); 10] = [
     (1, 2),
@@ -123,7 +124,6 @@ mod dsv_utils_test {
 
 mod csv_exporter_test {
     use super::*;
-    use jgrapht::GraphExt;
 
     const DIRECTED_EDGE_LIST: &str = "1;2\n1;3\n3;1\n3;4\n4;5\n5;1\n";
     const UNDIRECTED_EDGE_LIST: &str = "1;2\n1;3\n3;4\n4;5\n5;1\n";
@@ -343,6 +343,69 @@ mod csv_importer_test {
         ";A;B;C;D;E\nA;0;1;1;0;0\nB;0;0;0;0;0\nC;1;0;0;1;0\nD;0;0;0;0;1\nE;1;1;1;1;1\n";
     const MATRIX_IDS_SHUFFLED: &str =
         ";A;B;C;D;E\nC;1;0;0;1;0\nD;0;0;0;0;1\nB;0;0;0;0;0\nA;0;1;1;0;0\nE;1;1;1;1;1\n";
+
+    fn vertex_set(graph: &DiGraph<String>) -> HashSet<String> {
+        graph.vertices_cloned().collect()
+    }
+
+    fn strings(values: &[&str]) -> HashSet<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn single_edge_record() {
+        for line_ending in ["", "\n", "\r\n"] {
+            let input = format!("\"1\",\"2\",2.5{line_ending}");
+            let graph = import_graph(&input, CsvFormat::EdgeList, ',', true, false, false).unwrap();
+            assert_eq!(vertex_set(&graph), strings(&["1", "2"]));
+            assert_eq!(graph.edge_count(), 1);
+            assert_weight(&graph, "1", "2", 2.5);
+        }
+    }
+
+    #[test]
+    fn final_record_without_line_ending() {
+        for input in ["1,2\n2,3", "1,2\r\n2,3"] {
+            let graph = import_graph(input, CsvFormat::EdgeList, ',', false, false, false).unwrap();
+            assert_eq!(vertex_set(&graph), strings(&["1", "2", "3"]));
+            assert_eq!(graph.edge_count(), 2);
+            assert!(graph.contains_edge_between(&"1".into(), &"2".into()));
+            assert!(graph.contains_edge_between(&"2".into(), &"3".into()));
+        }
+    }
+
+    #[test]
+    fn single_adjacency_record_without_line_ending() {
+        let graph =
+            import_graph("1;2;3", CsvFormat::AdjacencyList, ';', false, false, false).unwrap();
+        assert_eq!(vertex_set(&graph), strings(&["1", "2", "3"]));
+        assert_eq!(graph.edge_count(), 2);
+        assert!(graph.contains_edge_between(&"1".into(), &"2".into()));
+        assert!(graph.contains_edge_between(&"1".into(), &"3".into()));
+    }
+
+    #[test]
+    fn single_vertex_matrix_without_line_ending() {
+        let graph = import_graph("0", CsvFormat::Matrix, ',', false, false, false).unwrap();
+        assert_eq!(vertex_set(&graph), strings(&["1"]));
+        assert_eq!(graph.edge_count(), 0);
+    }
+
+    #[test]
+    fn empty_or_malformed_records_are_rejected() {
+        for input in ["", "1,2\n\n2,3", "1,2\n\"unfinished"] {
+            assert!(matches!(
+                import_graph(input, CsvFormat::EdgeList, ',', false, false, false),
+                Err(jgrapht_io::IoError::Import(_))
+            ));
+        }
+        for format in [CsvFormat::AdjacencyList, CsvFormat::Matrix] {
+            assert!(matches!(
+                import_graph("", format, ',', false, false, false),
+                Err(jgrapht_io::IoError::Import(_))
+            ));
+        }
+    }
 
     #[test]
     fn edge_list_directed_unweighted() {
