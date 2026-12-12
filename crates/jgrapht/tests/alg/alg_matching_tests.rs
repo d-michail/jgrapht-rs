@@ -584,6 +584,23 @@ mod no_heuristics_path_growing_weighted_matching_test {
 
 // ---- MaximumCardinalityBipartiteMatchingTest (Hopcroft-Karp) ---------------------------------
 
+/// `testMatchingWeightWithNonUnitEdgeWeights`: three disjoint edges weighing -1.5, 0 and 4.25.
+fn non_unit_weight_matching_graph() -> UGraph<i32> {
+    let mut graph = UGraph::<i32>::simple().weighted();
+    graph.add_vertices(0..6);
+    graph.add_weighted_edge(&0, &1, -1.5).unwrap();
+    graph.add_weighted_edge(&2, &3, 0.0).unwrap();
+    graph.add_weighted_edge(&4, &5, 4.25).unwrap();
+    graph
+}
+
+fn assert_non_unit_weight_matching(graph: &UGraph<i32>, matching: &M) {
+    assert_eq!(3, matching.edges().len());
+    let all: HashSet<DefaultEdge> = graph.edges_cloned().collect();
+    assert_eq!(all, matching.edges().iter().copied().collect());
+    assert!((matching.weight() - 2.75).abs() <= 1e-9);
+}
+
 mod hopcroft_karp_maximum_cardinality_bipartite_matching_test {
     use super::*;
 
@@ -604,6 +621,13 @@ mod hopcroft_karp_maximum_cardinality_bipartite_matching_test {
         verify_matching(g, m, cardinality);
         let mut matcher = DenseEdmonds::new(g).unwrap();
         assert!(matcher.is_maximum_matching(m).unwrap());
+    }
+
+    #[test]
+    fn test_matching_weight_with_non_unit_edge_weights() {
+        let graph = non_unit_weight_matching_graph();
+        let matching = algorithm(&graph, [0, 2, 4], [1, 3, 5]).matching().unwrap();
+        assert_non_unit_weight_matching(&graph, &matching);
     }
 
     #[test]
@@ -1463,6 +1487,13 @@ mod dense_edmonds_maximum_cardinality_matching_test {
 
 mod sparse_edmonds_maximum_cardinality_matching_test {
     use super::*;
+
+    #[test]
+    fn test_matching_weight_with_non_unit_edge_weights() {
+        let graph = non_unit_weight_matching_graph();
+        let matching = SparseEdmonds::new(&graph).unwrap().matching().unwrap();
+        assert_non_unit_weight_matching(&graph, &matching);
+    }
 
     #[test]
     fn test_disconnected_graph() {

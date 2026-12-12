@@ -233,6 +233,30 @@ fn java_rest_heap_and_k_shortest_golden_weights() {
 }
 
 #[test]
+fn java_inherited_rest_heap() {
+    let graph = graph(&[
+        (0, 1, 1.0),
+        (0, 2, 3.0),
+        (1, 2, 1.0),
+        (1, 3, 1.0),
+        (1, 4, 1.0),
+        (2, 3, 1.0),
+        (3, 4, 1.0),
+    ]);
+    let paths = EppsteinKShortestPath::new(&graph).paths(&0, &4, 3).unwrap();
+    let weights: Vec<f64> = paths.iter().map(|path| path.weight()).collect();
+    assert_eq!(weights, [2.0, 3.0, 4.0]);
+    assert_eq!(paths[2].vertex_list(), [0, 1, 2, 3, 4]);
+    let weights: Vec<f64> = EppsteinKShortestPath::new(&graph)
+        .paths(&0, &4, 5)
+        .unwrap()
+        .iter()
+        .map(|path| path.weight())
+        .collect();
+    assert_eq!(weights, [2.0, 3.0, 4.0, 5.0]);
+}
+
+#[test]
 fn java_k_shortest_facade_contracts() {
     let mut disconnected = DiGraph::<u32>::simple().weighted();
     disconnected.add_vertices([1, 2]);

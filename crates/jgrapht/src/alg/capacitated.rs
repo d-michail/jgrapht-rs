@@ -71,12 +71,12 @@ impl<V: Eq + Hash + Clone, E: Eq + Hash + Clone> CapacitatedSpanningTree<V, E> {
         // demands and number of vertices
         let mut explored = 0;
         for part in self.partition.values() {
-            let mut current = 0i32;
+            let mut current = 0.0;
             for v in &part.first {
-                current = (current as f64 + demands[v]) as i32;
+                current += demands[v];
                 explored += 1;
             }
-            if current as f64 > capacity {
+            if current > capacity {
                 return false;
             }
         }

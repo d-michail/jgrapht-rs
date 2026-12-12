@@ -228,7 +228,7 @@ impl<G: IncidenceGraph> MatchingAlgorithm<G::Vertex, G::Edge> for HopcroftKarp<'
                 }
             }
         }
-        let weight = edges.len() as f64;
+        let weight = edges.iter().map(|edge| graph.weight_of(edge)).sum();
         let _ = state.graph;
         Ok(Matching::new(graph, edges, weight))
     }

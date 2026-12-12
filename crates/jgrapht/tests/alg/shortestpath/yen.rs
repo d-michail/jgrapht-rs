@@ -178,6 +178,17 @@ fn weights(paths: &[GraphWalk<u32, DefaultEdge>]) -> Vec<f64> {
     paths.iter().map(|path| path.weight()).collect()
 }
 
+/// `testParallelEdgesInRootPath`: two parallel edges 1-0, three parallel edges 0-2 and an edge
+/// 1-2, all of weight 1, in an undirected multigraph.
+fn parallel_root_path_graph() -> UGraph<u32> {
+    let mut graph = UGraph::<u32>::multi().weighted();
+    graph.add_vertices([0, 1, 2]);
+    for (u, v) in [(1, 0), (1, 0), (0, 2), (0, 2), (0, 2), (1, 2)] {
+        graph.add_weighted_edge(&u, &v, 1.0).unwrap().unwrap();
+    }
+    graph
+}
+
 mod yen_shortest_path_iterator_test {
     use super::*;
 
@@ -186,6 +197,19 @@ mod yen_shortest_path_iterator_test {
         let mut graph = DiGraph::<u32>::simple().weighted();
         graph.add_vertex(2);
         assert!(YenShortestPathIterator::new(&graph, &1, &2).is_err());
+    }
+
+    /// Paths which visit the same vertices through different parallel edges are distinct. Each
+    /// of the two parallel edges 1-0 can be followed by any of the three parallel edges 0-2.
+    #[test]
+    fn test_parallel_edges_in_root_path() {
+        let graph = parallel_root_path_graph();
+        let paths = collect_loopless(&graph, 1, 2);
+        assert_eq!(paths[0].weight(), 1.0);
+        assert!(paths[1..].iter().all(|path| path.weight() == 2.0));
+        let edge_lists: HashSet<_> = paths.iter().map(|path| path.edge_list().to_vec()).collect();
+        assert_eq!(edge_lists.len(), 7);
+        assert_eq!(paths.len(), 7);
     }
 
     #[test]
@@ -419,6 +443,56 @@ mod yen_k_shortest_path_test {
     use super::*;
     use jgrapht::GraphExt;
     use rand::{SeedableRng, rngs::StdRng};
+
+    /// Paths which visit the same vertices through different parallel edges are distinct. Here
+    /// the two parallel edges 1-0 form two different roots for the deviations at vertex 0, so the
+    /// edge which the first root masks must not be masked for the second one.
+    #[test]
+    fn test_parallel_edges_in_root_path() {
+        let graph = parallel_root_path_graph();
+        let paths = YenKShortestPath::new(&graph).paths(&1, &2, 22).unwrap();
+        assert_eq!(paths.len(), 7);
+        super::super::multigraph_oracle::assert_is_prefix_of_all_simple_paths(
+            &graph,
+            1,
+            2,
+            &paths,
+            "parallel root path",
+        );
+    }
+
+    /// Brute-force enumeration of all simple paths on small random directed and undirected
+    /// multigraphs and pseudographs; small integer weights produce many ties.
+    #[test]
+    fn test_random_multigraphs_against_brute_force() {
+        use super::super::multigraph_oracle::*;
+
+        fn check<G: Graph<Vertex = u32, Edge = DefaultEdge> + IncidenceGraph>(
+            graph: &G,
+            rng: &mut StdRng,
+            label: &str,
+        ) {
+            let sink = graph.vertex_count() as u32 - 1;
+            let number_of_paths = all_simple_path_weights(graph, 0, sink).len();
+            let k = if rand::Rng::random(rng) {
+                number_of_paths + 1
+            } else {
+                rand::Rng::random_range(rng, 0..=number_of_paths)
+            };
+            let paths = YenKShortestPath::new(graph).paths(&0, &sink, k).unwrap();
+            assert_eq!(paths.len(), k.min(number_of_paths), "{label}");
+            assert_is_prefix_of_all_simple_paths(graph, 0, sink, &paths, label);
+        }
+
+        let mut rng = StdRng::seed_from_u64(13);
+        for case in 0..2000 {
+            let label = format!("graph {case}");
+            match random_multigraph(&mut rng, case % 4) {
+                RandomMultigraph::Directed(g) => check(&g, &mut rng, &label),
+                RandomMultigraph::Undirected(g) => check(&g, &mut rng, &label),
+            }
+        }
+    }
 
     #[test]
     fn test_k_equals_zero() {

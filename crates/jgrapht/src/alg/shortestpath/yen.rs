@@ -52,6 +52,10 @@ struct Candidate<V, E> {
 ///
 /// Additionally, the algorithm supports path validation by means of `PathValidator`.
 ///
+/// Graphs with parallel edges (multigraphs and pseudographs) are supported. A path is identified by
+/// its sequence of edges, so paths which visit the same vertices through different parallel edges
+/// are distinct and each of them is returned. Self-loops are never part of a loopless path.
+///
 /// # Rust notes
 ///
 /// Lazy iterator over loopless paths in non-decreasing weight order.
@@ -256,7 +260,11 @@ impl<G: OutgoingGraph, P: PathValidator<G>> Iterator for YenShortestPathIterator
 ///
 /// The implementation iterates over the existing loopless path between the `source` and the
 /// `sink` and forms the resulting list. It is possible to provide a `PathValidator` to
-/// filter the resulting path list
+/// filter the resulting path list.
+///
+/// Graphs with parallel edges (multigraphs and pseudographs) are supported. A path is identified by
+/// its sequence of edges, so paths which visit the same vertices through different parallel edges
+/// are distinct and each of them counts towards $k$. Self-loops are never part of a loopless path.
 pub struct YenKShortestPath<'g, G: Graph, P = AllowAllPaths> {
     graph: &'g G,
     validator: P,
@@ -463,11 +471,17 @@ struct BoundedCandidate<V, E> {
 ///
 /// **Exactness**
 ///
-/// The returned path-weight sequence equals that of `YenKShortestPath`. Tie-breaking among
-/// paths of equal weight is deterministic: a stable ordinal is attached to every candidate / task
-/// push so that two equal weights are broken by insertion order, which mirrors how the standard
-/// implementation eagerly inserts candidates as it accepts each path. The benchmark harness
-/// verifies the path-weight sequences match exactly across many graph families.
+/// The returned path-weight sequence is the sequence of the $k$ smallest weights over all loopless
+/// paths, and therefore equals that of `YenKShortestPath`, including on graphs with parallel
+/// edges. Among paths of equal weight the two implementations may return different paths, or the
+/// same paths in a different order. Tie-breaking is deterministic: a stable ordinal is attached to
+/// every candidate / task push so that two equal weights are broken by insertion order. The tests
+/// compare the path-weight sequences with `YenKShortestPath` across many graph families and with
+/// a brute-force enumeration of all loopless paths on small random multigraphs and pseudographs.
+///
+/// Graphs with parallel edges (multigraphs and pseudographs) are supported. A path is identified by
+/// its sequence of edges, so paths which visit the same vertices through different parallel edges
+/// are distinct and each of them counts towards $k$. Self-loops are never part of a loopless path.
 ///
 /// **What this class does NOT yet claim**
 ///
@@ -580,7 +594,7 @@ impl<'g, G: IncidenceGraph> BoundedPrunedYenKShortestPath<'g, G> {
 
         let mut accepted = vec![first];
         let mut first_deviation_index = vec![0usize];
-        let mut seen_candidates = HashSet::from([accepted[0].vertices.clone()]);
+        let mut seen_candidates = HashSet::from([accepted[0].edges.clone()]);
         let mut tasks = Vec::new();
         let mut task_heap = BinaryHeap::new();
         let mut candidates = Vec::new();
@@ -616,7 +630,7 @@ impl<'g, G: IncidenceGraph> BoundedPrunedYenKShortestPath<'g, G> {
                     self.stats.borrow_mut().unreachable_spurs += 1;
                     continue;
                 };
-                if seen_candidates.insert(candidate.path.vertices.clone()) {
+                if seen_candidates.insert(candidate.path.edges.clone()) {
                     let index = candidates.len();
                     candidate_heap.push(Reverse((
                         OrderedF64(candidate.cost),
@@ -826,7 +840,7 @@ impl<'g, G: IncidenceGraph> BoundedPrunedYenKShortestPath<'g, G> {
                 match reverse_distances.get(spur).copied() {
                     Some(reverse) if reverse.is_finite() => {
                         let banned_edges =
-                            self.compute_yen_banned_edges(&path.vertices, spur_index, accepted);
+                            self.compute_yen_banned_edges(&path.edges, spur_index, accepted);
                         if self.has_legal_exit(spur, &banned_vertices, &banned_edges)? {
                             let mut stats = self.stats.borrow_mut();
                             let ordinal = stats.spur_tasks_created as u64;
@@ -863,8 +877,7 @@ impl<'g, G: IncidenceGraph> BoundedPrunedYenKShortestPath<'g, G> {
         reverse_distances: &HashMap<G::Vertex, f64>,
     ) -> Result<Option<BoundedCandidate<G::Vertex, G::Edge>>> {
         let parent = &accepted[task.parent_index];
-        let banned_edges =
-            self.compute_yen_banned_edges(&parent.vertices, task.spur_index, accepted);
+        let banned_edges = self.compute_yen_banned_edges(&parent.edges, task.spur_index, accepted);
         let spur_node = &parent.vertices[task.spur_index];
         let sink = parent.vertices.last().expect("path has a sink");
         let Some(spur) = self.find_spur(
@@ -896,19 +909,20 @@ impl<'g, G: IncidenceGraph> BoundedPrunedYenKShortestPath<'g, G> {
 
     /// Compute the set of edges that standard Yen would ban at `spurIndex` given the
     /// current `accepted` list. An edge is banned iff there exists a previously accepted
-    /// path whose first `spurIndex+1` vertices match `parentVertices` and whose
-    /// `spurIndex`-th edge would otherwise be the next edge of the spur.
+    /// path whose first `spurIndex` edges match `parentEdges` and whose
+    /// `spurIndex`-th edge would otherwise be the next edge of the spur. Comparing edges rather
+    /// than vertices keeps paths through different parallel edges distinct.
     fn compute_yen_banned_edges(
         &self,
-        parent_vertices: &[G::Vertex],
+        parent_edges: &[G::Edge],
         spur_index: usize,
         accepted: &[GraphWalk<G::Vertex, G::Edge>],
     ) -> HashSet<G::Edge> {
         accepted
             .iter()
             .filter(|path| {
-                path.vertices.len() > spur_index + 1
-                    && path.vertices[..=spur_index] == parent_vertices[..=spur_index]
+                path.edges.len() > spur_index
+                    && path.edges[..spur_index] == parent_edges[..spur_index]
             })
             .map(|path| path.edges[spur_index].clone())
             .collect()

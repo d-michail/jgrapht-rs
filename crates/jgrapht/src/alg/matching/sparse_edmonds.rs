@@ -519,12 +519,11 @@ impl<'g, G: Graph + 'g + IncidenceGraph> MatchingAlgorithm<G::Vertex, G::Edge>
         if self.result.is_none() {
             let mut alg = Algorithm::new(self.graph);
             let matching_edges = alg.compute_matching(self.initializer.as_deref_mut())?;
-            let cardinality = matching_edges.len();
-            self.result = Some(Matching::new(
-                self.graph,
-                matching_edges,
-                cardinality as f64,
-            ));
+            let weight = matching_edges
+                .iter()
+                .map(|edge| self.graph.weight_of(edge))
+                .sum();
+            self.result = Some(Matching::new(self.graph, matching_edges, weight));
             self.odd_set_cover = Some(alg.compute_odd_set_cover());
         }
         self.result.clone().ok_or(crate::GraphError::Internal(

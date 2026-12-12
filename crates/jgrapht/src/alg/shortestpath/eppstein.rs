@@ -255,9 +255,9 @@ impl<'g, G: OutgoingGraph + IncomingGraph> EppsteinShortestPathIterator<'g, G> {
         let Some(outroot) = outroot else {
             return predecessor_heap;
         };
-        let mapping = self.insert_persistently(predecessor_heap, outroot);
-        self.paths_graph[mapping].rest = rest_root;
-        Some(mapping)
+        // the rest heap belongs to the outroot, which may not become the new heap root
+        self.paths_graph[outroot].rest = rest_root;
+        Some(self.insert_persistently(predecessor_heap, outroot))
     }
 
     /// Persistent insertion into the balanced heap of minimum sidetrack deltas.

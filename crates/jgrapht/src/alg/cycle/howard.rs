@@ -301,10 +301,9 @@ impl<'g, G: DirectedGraph + IncomingGraph, S: StrongConnectivityAlgorithm<G = G>
 
     /// Computes cycle with minimum mean. Returns `None` if no cycle has been found.
     fn cycle(&mut self) -> Option<GraphWalk<G::Vertex, G::Edge>> {
-        let mut is_best_cycle_found = false;
+        let mut best_cycle: Option<GraphWalk<G::Vertex, G::Edge>> = None;
         let mut best_cycle_weight = 0.0;
         let mut best_cycle_length = 1usize;
-        let mut best_cycle_vertex: Option<G::Vertex> = None;
         let mut number_of_iterations = 0usize;
         let graph = self.graph;
         let sets: Vec<_> = self
@@ -324,33 +323,39 @@ impl<'g, G: DirectedGraph + IncomingGraph, S: StrongConnectivityAlgorithm<G = G>
                 continue;
             }
             self.construct_policy_graph(&component);
+            let mut current_cycle = None;
             let mut improved = true;
             while number_of_iterations < self.maximum_iterations && improved {
                 self.construct_cycle(&component);
+                // the cycle has to be extracted before compute_vertex_distance() changes the
+                // policy graph, after which the found cycle may no longer be in it
+                if self.is_current_cycle_found {
+                    let vertex = self
+                        .current_cycle_vertex
+                        .clone()
+                        .expect("a found cycle has a vertex");
+                    current_cycle = Some(self.build_path(
+                        &vertex,
+                        self.current_cycle_length,
+                        self.current_cycle_weight,
+                    ));
+                }
                 improved = self.compute_vertex_distance(&component);
                 number_of_iterations += 1;
             }
-            if self.is_current_cycle_found
-                && (!is_best_cycle_found
+            if current_cycle.is_some()
+                && (best_cycle.is_none()
                     || self.current_cycle_weight * (best_cycle_length as f64)
                         < best_cycle_weight * (self.current_cycle_length as f64))
             {
-                is_best_cycle_found = true;
+                best_cycle = current_cycle;
                 best_cycle_weight = self.current_cycle_weight;
                 best_cycle_length = self.current_cycle_length;
-                best_cycle_vertex = self.current_cycle_vertex.clone();
             }
             if number_of_iterations == self.maximum_iterations {
                 break;
             }
         }
-        if is_best_cycle_found {
-            return Some(self.build_path(
-                best_cycle_vertex.as_ref().expect("best cycle vertex"),
-                best_cycle_length,
-                best_cycle_weight,
-            ));
-        }
-        None
+        best_cycle
     }
 }

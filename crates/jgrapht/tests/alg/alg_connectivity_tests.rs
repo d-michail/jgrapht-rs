@@ -531,6 +531,17 @@ mod biconnectivity_inspector {
     }
 
     #[test]
+    fn test_not_biconnected_with_isolated_vertex() {
+        let mut g = UGraph::<i32>::simple();
+        g.add_vertices([0, 1, 2]);
+        g.add_edge(&0, &1).unwrap();
+        let inspector = BiconnectivityInspector::new(&g);
+        assert!(!inspector.is_connected());
+        assert!(!inspector.is_biconnected());
+        assert!(!jgrapht::graph::props::is_biconnected(&g));
+    }
+
+    #[test]
     fn test_linear_graph() {
         let n = 5;
         let mut g = UGraph::<usize>::simple().with_vertex_factory(|i| i as usize);

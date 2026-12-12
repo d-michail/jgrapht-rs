@@ -496,6 +496,31 @@ mod capacitated_common {
     ];
 }
 
+// CapacitatedSpanningTreeAlgorithmTest
+mod capacitated_spanning_tree_algorithm {
+    use super::*;
+
+    #[test]
+    fn non_integer_capacity_sum() {
+        for (demand, capacity) in [(0.75, 1.0), (2_147_483_647.0, 2_147_483_647.0)] {
+            let mut graph = UGraph::<i32>::simple();
+            graph.add_edge_with_vertices(0, 1).unwrap();
+            graph.add_edge_with_vertices(1, 2).unwrap();
+            let demands = HashMap::from([(1, demand), (2, demand)]);
+            let tree = CapacitatedSpanningTree {
+                labels: [(1, 0), (2, 0)].into_iter().collect(),
+                partition: [(0, Pair::of([1, 2].into_iter().collect(), 2.0 * demand))]
+                    .into_iter()
+                    .collect(),
+                edges: graph.edges_cloned().collect(),
+                weight: 2.0,
+            };
+            assert!(!tree.is_capacitated_spanning_tree(&graph, &0, capacity, &demands));
+            assert!(tree.is_capacitated_spanning_tree(&graph, &0, 2.0 * demand, &demands));
+        }
+    }
+}
+
 mod esau_williams {
     use super::capacitated_common::*;
     use super::*;

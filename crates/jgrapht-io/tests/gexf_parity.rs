@@ -218,6 +218,10 @@ mod exporter_test {
         e.set_parameter(GexfParameter::ExportEdgeWeights, true);
         e.set_parameter(GexfParameter::ExportEdgeTypes, true);
         let xml = e.export_to_string(&g).unwrap();
+        assert!(xml.contains(
+            "<gexf xmlns=\"http://gexf.net/1.3\" version=\"1.3\" \
+             xsi:schemaLocation=\"http://gexf.net/1.3 http://gexf.net/1.3/gexf.xsd\""
+        ));
         assert!(
             xml.contains("<description>Test</description>")
                 && xml.contains("weight=\"13.5\"")

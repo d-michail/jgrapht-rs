@@ -3568,8 +3568,23 @@ mod howard_minimum_mean_cycle_test {
         (14, 13, 9),
     ];
 
+    // two cycles with mean 5/3; the distances of vertex 3 computed along both of them differ only
+    // by a rounding error
+    const GRAPH8: &[(i32, i32, i32)] = &[(0, 2, 2), (1, 2, 1), (2, 3, 2), (3, 0, 1), (3, 1, 2)];
+    // the policy graph changes after the first iteration
+    const GRAPH9: &[(i32, i32, i32)] = &[(0, 1, 4), (1, 2, 2), (2, 0, 5), (2, 1, 5)];
+
     fn test_on_graph(
         edges: &[(i32, i32, i32)],
+        expected_mean: f64,
+        expected_cycle: Option<&[(i32, i32)]>,
+    ) {
+        test_on_graph_with_iterations(edges, usize::MAX, expected_mean, expected_cycle);
+    }
+
+    fn test_on_graph_with_iterations(
+        edges: &[(i32, i32, i32)],
+        maximum_iterations: usize,
         expected_mean: f64,
         expected_cycle: Option<&[(i32, i32)]>,
     ) {
@@ -3602,7 +3617,7 @@ mod howard_minimum_mean_cycle_test {
             assert_eq!(end, *vertices.last().unwrap());
             GraphWalk::from_parts(vertices, edge_list, weight).unwrap()
         });
-        let mut mmc = HowardMinimumMeanCycle::new(&graph);
+        let mut mmc = HowardMinimumMeanCycle::with_maximum_iterations(&graph, maximum_iterations);
         let actual_path = mmc.cycle();
         let actual_mean = mmc.cycle_mean();
         match (expected_mean.is_finite(), actual_mean) {
@@ -3656,6 +3671,17 @@ mod howard_minimum_mean_cycle_test {
             4.428_571_428_571_429,
             Some(&[(0, 14), (14, 13), (13, 3), (3, 9), (9, 5), (5, 11), (11, 0)]),
         );
+    }
+
+    #[test]
+    fn graph8() {
+        test_on_graph(GRAPH8, 5.0 / 3.0, Some(&[(0, 2), (2, 3), (3, 0)]));
+    }
+
+    #[test]
+    fn graph9() {
+        test_on_graph(GRAPH9, 3.5, Some(&[(1, 2), (2, 1)]));
+        test_on_graph_with_iterations(GRAPH9, 1, 11.0 / 3.0, Some(&[(0, 1), (1, 2), (2, 0)]));
     }
 }
 

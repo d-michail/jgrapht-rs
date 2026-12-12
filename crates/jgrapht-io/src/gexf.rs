@@ -12,7 +12,7 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
-//! Basic GEXF 1.2 import and export support.
+//! Basic GEXF import and export support. The exporter writes [GEXF 1.3](https://gexf.net/primer.html).
 //!
 //! GEXF (Graph Exchange XML Format) is an XML graph format used by Gephi.
 //! This module supports static graphs, typed node and edge attributes, labels,
@@ -587,7 +587,7 @@ pub type SimpleGexfImporter<V, E = DefaultEdge> = GexfImporter<V, E>;
 /// Compatibility name for the simple event-driven GEXF importer.
 pub type SimpleGexfEventDrivenImporter = GexfEventDrivenImporter;
 
-/// Exports a graph as GEXF 1.2 XML.
+/// Exports a graph as GEXF 1.3 XML.
 ///
 /// Vertices receive sequential integer identifiers and edges receive
 /// sequential identifiers starting at zero. Metadata export is enabled by
@@ -841,7 +841,7 @@ where
         writeln!(output, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")?;
         writeln!(
             output,
-            "<gexf xmlns=\"http://www.gexf.net/1.2draft\" version=\"1.2\" xsi:schemaLocation=\"http://www.gexf.net/1.2draft http://www.gexf.net/1.2draft/gexf.xsd\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">"
+            "<gexf xmlns=\"http://gexf.net/1.3\" version=\"1.3\" xsi:schemaLocation=\"http://gexf.net/1.3 http://gexf.net/1.3/gexf.xsd\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">"
         )?;
         if self.parameter(GexfParameter::ExportMeta) {
             writeln!(output, "  <meta>")?;

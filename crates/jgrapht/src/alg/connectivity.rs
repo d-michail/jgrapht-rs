@@ -1029,7 +1029,7 @@ impl<'g, G: IncidenceGraph> BiconnectivityInspector<'g, G> {
     /// Tests if the inspected graph is biconnected. A biconnected graph is a connected graph on two
     /// or more vertices having no cutpoints.
     pub fn is_biconnected(&self) -> bool {
-        self.graph.vertex_count() >= 2 && self.blocks.len() == 1
+        self.graph.vertex_count() >= 2 && self.blocks.len() == 1 && self.is_connected()
     }
 
     /// Test if the inspected graph is connected. A graph is connected when, while ignoring edge

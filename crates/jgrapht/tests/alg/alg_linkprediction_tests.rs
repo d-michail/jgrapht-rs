@@ -185,7 +185,14 @@ fn leicht_holme_newman_prediction() {
     let alg = LeichtHolmeNewmanIndexLinkPrediction::new(&g);
     assert_close(
         &scores(&alg, &g),
-        &[3.0, 4.0, 1.0, 4.0, 0.6666666666666666, 1.3333333333333333],
+        &[
+            1.0 / 3.0,
+            1.0 / 4.0,
+            1.0 / 4.0,
+            1.0 / 4.0,
+            1.0 / 6.0,
+            1.0 / 3.0,
+        ],
     );
 }
 

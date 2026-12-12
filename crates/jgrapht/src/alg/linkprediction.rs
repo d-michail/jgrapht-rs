@@ -264,14 +264,13 @@ link_prediction!(
 );
 
 link_prediction!(
-    /// JGraphT computes `|N(u) ∩ N(v)| / deg u * deg v` (a product, not the textbook quotient);
-    /// this port keeps that behaviour.
+    /// `|N(u) ∩ N(v)| / (deg u * deg v)`.
     LeichtHolmeNewmanIndexLinkPrediction, |g, u, v| {
         let (du, dv) = (g.out_degree_of(u), g.out_degree_of(v));
         if du == 0 || dv == 0 {
             return not_well_defined("Query vertex with zero neighbors");
         }
-        Ok(common_successors(g, u, v)?.len() as f64 / du as f64 * dv as f64)
+        Ok(common_successors(g, u, v)?.len() as f64 / (du as f64 * dv as f64))
     }
 );
 

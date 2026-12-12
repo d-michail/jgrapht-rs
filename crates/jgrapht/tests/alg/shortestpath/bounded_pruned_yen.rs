@@ -17,6 +17,7 @@ use jgrapht::alg::shortestpath::{
 };
 use jgrapht::{DiGraph, Graph, GraphMut, GraphMutExt};
 use rand::{Rng, SeedableRng, rngs::StdRng};
+use std::collections::HashSet;
 
 fn graph(vertices: std::ops::RangeInclusive<u32>, edges: &[(u32, u32, f64)]) -> DiGraph<u32> {
     let mut graph = DiGraph::<u32>::simple().weighted();
@@ -359,4 +360,127 @@ fn fuzz_grids_and_chains_match_standard_yen() {
     }
     let chain = random_dag_with_chain(20, 0, 99);
     assert_matches_both(&chain, 0, 19, 5);
+}
+
+// ---------------------------------------------------------------------------------------
+// Parallel edges (upstream #1419 and #1430)
+// ---------------------------------------------------------------------------------------
+
+fn paths_with<G: jgrapht::graph::IncidenceGraph<Vertex = u32, Edge = jgrapht::DefaultEdge>>(
+    graph: &G,
+    use_astar: bool,
+    source: u32,
+    sink: u32,
+    k: usize,
+) -> Vec<jgrapht::GraphWalk<u32, jgrapht::DefaultEdge>> {
+    if use_astar {
+        BoundedPrunedYenKShortestPath::with_engine(graph, AStarSpurEngine::new())
+            .paths(&source, &sink, k)
+            .unwrap()
+    } else {
+        BoundedPrunedYenKShortestPath::with_engine(graph, DijkstraSpurEngine::new())
+            .paths(&source, &sink, k)
+            .unwrap()
+    }
+}
+
+#[test]
+fn parallel_edges_are_distinct_paths() {
+    for use_astar in [false, true] {
+        let mut g = DiGraph::<u32>::multi().weighted();
+        g.add_vertices([0, 1]);
+        let first = g.add_weighted_edge(&0, &1, 1.0).unwrap().unwrap();
+        let second = g.add_weighted_edge(&0, &1, 2.0).unwrap().unwrap();
+        let paths = paths_with(&g, use_astar, 0, 1, 3);
+        assert_eq!(weights(&paths), [1.0, 2.0]);
+        assert_eq!(paths[0].edge_list(), [first]);
+        assert_eq!(paths[1].edge_list(), [second]);
+    }
+}
+
+#[test]
+fn parallel_root_prefixes_are_compared_by_edges() {
+    for use_astar in [false, true] {
+        for equal_weights in [false, true] {
+            let mut g = DiGraph::<u32>::multi().weighted();
+            g.add_vertices([0, 1, 2]);
+            let first_root = g.add_weighted_edge(&0, &1, 1.0).unwrap().unwrap();
+            let second_root = g
+                .add_weighted_edge(&0, &1, if equal_weights { 1.0 } else { 3.0 })
+                .unwrap()
+                .unwrap();
+            let first_suffix = g.add_weighted_edge(&1, &2, 1.0).unwrap().unwrap();
+            let second_suffix = g
+                .add_weighted_edge(&1, &2, if equal_weights { 1.0 } else { 2.0 })
+                .unwrap()
+                .unwrap();
+            let expected_edges: HashSet<Vec<jgrapht::DefaultEdge>> = HashSet::from([
+                vec![first_root, first_suffix],
+                vec![first_root, second_suffix],
+                vec![second_root, first_suffix],
+                vec![second_root, second_suffix],
+            ]);
+            let expected_weights = if equal_weights {
+                [2.0, 2.0, 2.0, 2.0]
+            } else {
+                [2.0, 3.0, 4.0, 5.0]
+            };
+            // a vertex-prefix match would incorrectly ban both suffixes when exploring the
+            // second parallel root, even after candidate deduplication uses edge identities
+            for k in 1..=5 {
+                let paths = paths_with(&g, use_astar, 0, 2, k);
+                assert_eq!(weights(&paths), expected_weights[..k.min(4)]);
+                let mut actual_edges = HashSet::new();
+                for path in &paths {
+                    assert!(expected_edges.contains(path.edge_list()));
+                    assert!(
+                        actual_edges.insert(path.edge_list().to_vec()),
+                        "each edge path must be unique"
+                    );
+                }
+                if k >= 4 {
+                    assert_eq!(expected_edges, actual_edges);
+                }
+            }
+        }
+    }
+}
+
+/// Both engines against a brute-force enumeration of all simple paths on small random directed
+/// and undirected multigraphs and pseudographs (`testFuzzRandomMultigraphsAgainstBruteForce`).
+#[test]
+fn fuzz_random_multigraphs_against_brute_force() {
+    use super::multigraph_oracle::*;
+
+    fn check<G: jgrapht::graph::IncidenceGraph<Vertex = u32, Edge = jgrapht::DefaultEdge>>(
+        graph: &G,
+        rng: &mut StdRng,
+        label: &str,
+    ) {
+        let sink = graph.vertex_count() as u32 - 1;
+        let expected = all_simple_path_weights(graph, 0, sink).len();
+        let k = if rng.random() {
+            expected + 1
+        } else {
+            rng.random_range(0..=expected)
+        };
+        for use_astar in [false, true] {
+            let paths = paths_with(graph, use_astar, 0, sink, k);
+            assert_eq!(
+                paths.len(),
+                k.min(expected),
+                "{label} k={k} astar={use_astar}"
+            );
+            assert_is_prefix_of_all_simple_paths(graph, 0, sink, &paths, label);
+        }
+    }
+
+    let mut rng = StdRng::seed_from_u64(20_260_419);
+    for case in 0..2000 {
+        let label = format!("multigraph case {case}");
+        match random_multigraph(&mut rng, case % 4) {
+            RandomMultigraph::Directed(g) => check(&g, &mut rng, &label),
+            RandomMultigraph::Undirected(g) => check(&g, &mut rng, &label),
+        }
+    }
 }

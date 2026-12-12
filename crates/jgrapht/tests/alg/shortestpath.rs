@@ -58,6 +58,8 @@ mod johnson;
 mod many_to_many;
 #[path = "shortestpath/multi_objective.rs"]
 mod multi_objective;
+#[path = "shortestpath/multigraph_oracle.rs"]
+mod multigraph_oracle;
 #[path = "shortestpath/path_results.rs"]
 mod path_results;
 #[path = "shortestpath/ported_classes.rs"]
