@@ -206,7 +206,8 @@ macro_rules! link_prediction {
 
 link_prediction!(
     /// `|N(u) ∩ N(v)| / |N(u) ∪ N(v)|` (1 for `u == v`).
-    JaccardCoefficientLinkPrediction, |g, u, v| {
+    JaccardCoefficientLinkPrediction,
+    |g, u, v| {
         if u == v {
             return Ok(1.0);
         }
@@ -221,7 +222,8 @@ link_prediction!(
 
 link_prediction!(
     /// `Σ 1 / ln(deg(z))` over the common neighbours `z`.
-    AdamicAdarIndexLinkPrediction, |g, u, v| {
+    AdamicAdarIndexLinkPrediction,
+    |g, u, v| {
         let mut result = 0.0;
         for z in common_successors(g, u, v)? {
             let dz = g.out_degree_of(&z);
@@ -236,14 +238,14 @@ link_prediction!(
 
 link_prediction!(
     /// `|N(u) ∩ N(v)|`.
-    CommonNeighborsLinkPrediction, |g, u, v| {
-        Ok(common_successors(g, u, v)?.len() as f64)
-    }
+    CommonNeighborsLinkPrediction,
+    |g, u, v| { Ok(common_successors(g, u, v)?.len() as f64) }
 );
 
 link_prediction!(
     /// `|N(u) ∩ N(v)| / max(deg u, deg v)`.
-    HubDepressedIndexLinkPrediction, |g, u, v| {
+    HubDepressedIndexLinkPrediction,
+    |g, u, v| {
         let (du, dv) = (g.out_degree_of(u), g.out_degree_of(v));
         if du == 0 && dv == 0 {
             return not_well_defined("Both vertices have zero neighbors");
@@ -254,7 +256,8 @@ link_prediction!(
 
 link_prediction!(
     /// `|N(u) ∩ N(v)| / min(deg u, deg v)`.
-    HubPromotedIndexLinkPrediction, |g, u, v| {
+    HubPromotedIndexLinkPrediction,
+    |g, u, v| {
         let (du, dv) = (g.out_degree_of(u), g.out_degree_of(v));
         if du == 0 || dv == 0 {
             return not_well_defined("Query vertex with zero neighbors");
@@ -265,7 +268,8 @@ link_prediction!(
 
 link_prediction!(
     /// `|N(u) ∩ N(v)| / (deg u * deg v)`.
-    LeichtHolmeNewmanIndexLinkPrediction, |g, u, v| {
+    LeichtHolmeNewmanIndexLinkPrediction,
+    |g, u, v| {
         let (du, dv) = (g.out_degree_of(u), g.out_degree_of(v));
         if du == 0 || dv == 0 {
             return not_well_defined("Query vertex with zero neighbors");
@@ -276,14 +280,14 @@ link_prediction!(
 
 link_prediction!(
     /// `deg u * deg v`.
-    PreferentialAttachmentLinkPrediction, |g, u, v| {
-        Ok((g.out_degree_of(u) * g.out_degree_of(v)) as f64)
-    }
+    PreferentialAttachmentLinkPrediction,
+    |g, u, v| { Ok((g.out_degree_of(u) * g.out_degree_of(v)) as f64) }
 );
 
 link_prediction!(
     /// `Σ 1 / deg(z)` over the common neighbours `z`.
-    ResourceAllocationIndexLinkPrediction, |g, u, v| {
+    ResourceAllocationIndexLinkPrediction,
+    |g, u, v| {
         let mut result = 0.0;
         for z in common_successors(g, u, v)? {
             let dz = g.out_degree_of(&z);
@@ -298,7 +302,8 @@ link_prediction!(
 
 link_prediction!(
     /// `|N(u) ∩ N(v)| / sqrt(deg u * deg v)`.
-    SaltonIndexLinkPrediction, |g, u, v| {
+    SaltonIndexLinkPrediction,
+    |g, u, v| {
         let (du, dv) = (g.out_degree_of(u), g.out_degree_of(v));
         if du == 0 || dv == 0 {
             return not_well_defined("Query vertex with zero neighbors");
@@ -309,7 +314,8 @@ link_prediction!(
 
 link_prediction!(
     /// `2 |N(u) ∩ N(v)| / (deg u + deg v)`.
-    SorensenIndexLinkPrediction, |g, u, v| {
+    SorensenIndexLinkPrediction,
+    |g, u, v| {
         let (du, dv) = (g.out_degree_of(u), g.out_degree_of(v));
         if du + dv == 0 {
             return not_well_defined("Both vertices have zero neighbors");
