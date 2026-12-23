@@ -14,7 +14,11 @@ version.
   parameter and any `RngCore`. Ported from jgrapht/jgrapht#1437, which is still open upstream.
   Constructors reject a non-positive or infinite resolution (`InvalidParameter`) and
   `clustering()` rejects negative, NaN and infinite edge weights (`InvalidWeight`). Nothing is
-  cached: every call runs the algorithm again.
+  cached: every call runs the algorithm again. Leiden stops iterating once an iteration improves
+  the quality by less than a relative tolerance (default `1e-3`, `with_tolerance`), where the
+  upstream code runs until the quality stops changing and can use all 100 iterations (30 times
+  slower than Louvain on a random graph); `with_tolerance(0.0)` restores that, and
+  `with_max_iterations` caps the iterations.
 
 ## [1.0.2] - 2026-12-12
 
