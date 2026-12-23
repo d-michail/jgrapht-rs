@@ -13,7 +13,7 @@ categories.workspace = true
 documentation = "https://docs.rs/jgrapht-io"
 
 [dependencies]
-jgrapht = { path = "../jgrapht", version = "1.1.0" }
+jgrapht = { path = "../jgrapht", version = "1.2.0" }
 indexmap = "2"
 quick-xml = "0.41"
 thiserror = "2"
