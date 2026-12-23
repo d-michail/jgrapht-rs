@@ -13,8 +13,8 @@
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
 use indexmap::IndexMap;
-use jgrapht::{DefaultEdge, DiGraph, Graph, GraphMut, UGraph};
-use jgrapht_io::dot::{DotExporter, DotImporter, is_valid_id, read_header};
+use jgrapht::{DefaultEdge, DiGraph, Graph, GraphMut, GraphMutExt, UGraph};
+use jgrapht_io::dot::{DotExporter, DotImporter, DotSubgraph, is_valid_id, read_header};
 use jgrapht_io::{Attribute, AttributeMap, GraphExporter, GraphImporter, IoError};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -199,4 +199,49 @@ fn quoted_ids_must_end_at_their_last_quote() {
     for id in ["\"a\"b\"", "\"end\\\"", "\""] {
         assert!(!is_valid_id(id), "{id}");
     }
+}
+
+#[test]
+fn ids_that_are_keywords_are_exported_in_quotes() {
+    let ids = [
+        "node", "Edge", "GRAPH", "digraph", "subgraph", "strict", "nodes",
+    ];
+    let mut graph = DiGraph::<String>::simple();
+    graph.add_vertices(ids.map(String::from));
+    graph.add_edge(&"node".into(), &"nodes".into()).unwrap();
+    let mut exporter = DotExporter::<String, DefaultEdge>::with_vertex_id_provider(String::clone);
+    exporter.set_graph_id_provider(|| "graph".into());
+    exporter.set_graph_attribute_provider(|| {
+        AttributeMap::from([("k".to_owned(), Attribute::from("edge"))])
+    });
+    exporter.set_vertex_attribute_provider(|v| {
+        AttributeMap::from([("label".to_owned(), Attribute::from(v.as_str()))])
+    });
+    exporter.set_subgraph_provider(|| {
+        IndexMap::from([(
+            "node".to_owned(),
+            DotSubgraph::new(["strict".to_owned()], []),
+        )])
+    });
+    let text = exporter.export_to_string(&graph).unwrap();
+    for part in [
+        "strict digraph \"graph\" {\n",
+        "  k=\"edge\";\n",
+        "  \"Edge\" [ label=\"Edge\" ];\n",
+        "  nodes [ label=\"nodes\" ];\n",
+        "  \"node\" -> nodes;\n",
+        "  subgraph \"node\" {\n    \"strict\";\n",
+    ] {
+        assert!(text.contains(part), "{part:?} not in\n{text}");
+    }
+
+    let mut copy = DiGraph::<String>::simple();
+    let mut importer = DotImporter::new();
+    importer.set_vertex_with_attributes_factory(|id, attributes| {
+        assert_eq!(attributes["label"].value(), id);
+        id.to_owned()
+    });
+    importer.import_str(&mut copy, &text).unwrap();
+    assert!(copy.vertices().eq(ids.iter()));
+    assert_eq!(copy.edge_count(), 1);
 }

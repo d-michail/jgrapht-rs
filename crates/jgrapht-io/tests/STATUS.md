@@ -42,11 +42,12 @@ Java classes on the same input; the rest by reading the Java sources.
   64-bit identifiers. Entities are plain text as in Java, unless `GmlStringSyntax::Entities` is set.
 - GML export rejects identifiers, keys and numbers that are not valid GML; Java writes them.
 - DOT export doubles backslashes before a quote and at the end of a value, and import halves them;
-  Java writes `"end\"`, which it cannot read. Graph attribute values are quoted when needed.
+  Java writes `"end\"`, which it cannot read. Graph attribute values are quoted when needed,
+  and so are identifiers that are keywords, which Java writes unquoted and cannot read.
 - GML, JSON and DOT input nested deeper than `MAX_NESTING_DEPTH` is an error; Java throws a
   `StackOverflowError` at a depth that depends on the stack.
 - The attribute-aware factories of the GML, GraphML and GEXF importers, the graph attribute
   consumers of GML and JSON, `read_header` and `quote_id` have no Java counterpart.
 
-Current Rust integration tests: 382, including injected reader/writer failures, importer reuse and
+Current Rust integration tests: 383, including injected reader/writer failures, importer reuse and
 direct shared-layer parity coverage. All planned formats and the shared layer are complete.

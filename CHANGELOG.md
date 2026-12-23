@@ -61,6 +61,9 @@ formats with attributes, and errors that say where they are.
 - GraphML and GEXF import accepted documents that end inside an element.
 - DOT import panicked when an assignment had the name of a vertex with edges
   (`graph { a -- b; a = c }`), and read quoted identifiers such as `"node"` as keywords.
+- DOT export wrote graph, vertex and subgraph identifiers and graph attribute values that are
+  keywords (`node`, `edge`, `graph`, `digraph`, `subgraph`, `strict`) without quotes, which is a
+  syntax error in Graphviz or changes the meaning of the file. They are now quoted.
 - GML import panicked in debug builds when a node had the largest `i64` as its identifier and
   another had none.
 - JSON import took quadratic time in the length of the document.

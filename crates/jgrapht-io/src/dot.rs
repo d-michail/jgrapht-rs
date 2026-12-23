@@ -738,12 +738,30 @@ pub fn is_valid_id(value: &str) -> bool {
         || (value.len() >= 2 && value.starts_with('<') && value.ends_with('>'))
         || is_valid_unquoted_id(value)
 }
+/// Whether `value` is a reserved word, which is an identifier only in quotes.
+fn is_keyword(value: &str) -> bool {
+    ["strict", "graph", "digraph", "node", "edge", "subgraph"]
+        .iter()
+        .any(|keyword| value.eq_ignore_ascii_case(keyword))
+}
+
+/// Checks an identifier from a provider and quotes it when it is a keyword.
+fn written_id(id: String, element: &str) -> Result<String> {
+    if is_keyword(&id) {
+        Ok(quote_id(&id))
+    } else if is_valid_id(&id) {
+        Ok(id)
+    } else {
+        Err(IoError::Export(format!("invalid DOT {element} id {id:?}")))
+    }
+}
+
 /// Renders the value of a graph attribute, which may already be written in DOT syntax.
 fn graph_attribute_value(value: &Attribute) -> Cow<'_, str> {
     if matches!(
         value.attribute_type(),
         AttributeType::Html | AttributeType::Identifier
-    ) || is_valid_id(value.value())
+    ) || (is_valid_id(value.value()) && !is_keyword(value.value()))
     {
         Cow::Borrowed(value.value())
     } else {
@@ -803,7 +821,8 @@ type SubgraphProvider<V, E> = Box<dyn Fn() -> IndexMap<String, DotSubgraph<V, E>
 /// graph/vertex/edge attributes, and named subgraphs can be supplied through
 /// providers. Generated graph, vertex, and subgraph identifiers are validated
 /// against DOT's identifier grammar; [`quote_id`] turns any text into a valid
-/// identifier. Attribute values are quoted the same way, except HTML values and
+/// identifier. Identifiers that are keywords, such as `node`, are written in
+/// quotes. Attribute values are quoted the same way, except HTML values and
 /// identifiers ([`AttributeType::Html`], [`AttributeType::Identifier`]).
 pub struct DotExporter<V, E> {
     base: BaseExporter<V, E>,
@@ -837,7 +856,7 @@ where
     /// Sets the function that supplies the attributes of the graph.
     ///
     /// A value that is a DOT identifier, including one in quotes, is written as it is; any other
-    /// value is quoted.
+    /// value, and a keyword such as `node`, is quoted.
     pub fn set_graph_attribute_provider(&mut self, p: impl Fn() -> AttributeMap + 'static) {
         self.base.set_graph_attribute_provider(p);
     }
@@ -877,11 +896,7 @@ where
 {
     fn export_graph<W: Write>(&mut self, graph: &G, mut output: W) -> Result<()> {
         let graph_id = self.base.graph_id().unwrap_or_else(|| "G".into());
-        if !is_valid_id(&graph_id) {
-            return Err(IoError::Export(format!(
-                "invalid DOT graph id {graph_id:?}"
-            )));
-        }
+        let graph_id = written_id(graph_id, "graph")?;
         writeln!(
             output,
             "{}{} {} {{",
@@ -905,10 +920,7 @@ where
         let mut ids = HashMap::new();
         for vertex in graph.vertices() {
             let vertex = vertex.borrow();
-            let id = self.base.vertex_id(vertex)?;
-            if !is_valid_id(&id) {
-                return Err(IoError::Export(format!("invalid DOT vertex id {id:?}")));
-            }
+            let id = written_id(self.base.vertex_id(vertex)?, "vertex")?;
             ids.insert(vertex.clone(), id.clone());
             writeln!(
                 output,
@@ -931,9 +943,7 @@ where
         }
         if let Some(provider) = &self.subgraph_provider {
             for (name, subgraph) in provider() {
-                if !is_valid_id(&name) {
-                    return Err(IoError::Export(format!("invalid DOT subgraph id {name:?}")));
-                }
+                let name = written_id(name, "subgraph")?;
                 writeln!(output, "  subgraph {name} {{")?;
                 if !subgraph.cluster_attributes.is_empty() {
                     writeln!(
