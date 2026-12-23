@@ -61,3 +61,30 @@ fn exports_and_reimports_graphml() {
     assert_eq!(copy.edge_count(), 1);
     assert_eq!(copy.edge_weight(copy.edges().next().unwrap()), Some(3.0));
 }
+
+#[test]
+fn text_keeps_entities_cdata_and_whitespace() {
+    let mut graph = DiGraph::<String>::simple();
+    let mut importer = GraphMlImporter::<String, DefaultEdge>::new();
+    importer.set_vertex_factory(str::to_owned);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    importer.set_vertex_attribute_consumer(move |_, key, value| {
+        sink.borrow_mut()
+            .push((key.to_owned(), value.value().to_owned()));
+        Ok(())
+    });
+    importer
+        .import_str(
+            &mut graph,
+            "<graphml><key id=\"k\" for=\"node\" attr.name=\"s\" attr.type=\"string\"/>\
+             <key id=\"n\" for=\"node\" attr.name=\"n\" attr.type=\"int\"/>\
+             <graph edgedefault=\"directed\"><node id=\"1\">\
+             <data key=\"k\"> a&amp;b &#233;&lt; <![CDATA[c<d]]>\n</data>\
+             <data key=\"n\">\n 7 </data></node></graph></graphml>",
+        )
+        .unwrap();
+    let seen = seen.borrow();
+    assert_eq!(seen[1], ("s".to_owned(), " a&b é< c<d\n".to_owned()));
+    assert_eq!(seen[2], ("n".to_owned(), "7".to_owned()));
+}

@@ -95,3 +95,17 @@ fn exporter_rejects_non_finite_numbers() {
     });
     assert!(exporter.export_to_string(&graph).is_err());
 }
+
+/// A scaling guard: reading strings used to take quadratic time.
+#[test]
+fn a_large_document_is_read_in_linear_time() {
+    let label = "é".repeat(2_000_000);
+    let input = format!("{{\"nodes\":[{{\"id\":\"1\",\"label\":\"{label}\"}}],\"edges\":[]}}");
+    let mut graph = DiGraph::<usize>::simple();
+    let mut importer = JsonImporter::<usize, DefaultEdge>::new();
+    importer.set_vertex_with_attributes_factory(move |_, attributes| {
+        assert_eq!(attributes["label"].value(), label);
+        1
+    });
+    importer.import_str(&mut graph, &input).unwrap();
+}

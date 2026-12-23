@@ -14,8 +14,10 @@
 
 use indexmap::IndexMap;
 use jgrapht::{DefaultEdge, DiGraph, Graph, GraphMut, UGraph};
-use jgrapht_io::dot::{DotExporter, DotImporter, is_valid_id};
-use jgrapht_io::{Attribute, GraphExporter, GraphImporter};
+use jgrapht_io::dot::{DotExporter, DotImporter, is_valid_id, read_header};
+use jgrapht_io::{Attribute, AttributeMap, GraphExporter, GraphImporter, IoError};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 #[test]
 fn validates_dot_ids() {
@@ -71,4 +73,130 @@ fn rejects_direction_mismatch() {
             .import_str(&mut graph, "digraph { a -> b }")
             .is_err()
     );
+}
+
+/// Exports a vertex whose attribute `label` is `value` and returns the DOT text.
+fn export_label(value: &str) -> String {
+    let mut graph = UGraph::<i32>::simple();
+    graph.add_vertex(1);
+    let mut exporter = DotExporter::<i32, DefaultEdge>::new();
+    let value = value.to_owned();
+    exporter.set_vertex_attribute_provider(move |_| {
+        AttributeMap::from([("label".to_owned(), Attribute::from(value.clone()))])
+    });
+    exporter.export_to_string(&graph).unwrap()
+}
+
+fn import_label(text: &str) -> Result<String, IoError> {
+    let mut graph = UGraph::<String>::simple();
+    let mut importer = DotImporter::new();
+    let label = Rc::new(RefCell::new(String::new()));
+    let sink = label.clone();
+    importer.set_vertex_factory(str::to_owned);
+    importer.set_vertex_attribute_consumer(move |_, key, value| {
+        if key == "label" {
+            *sink.borrow_mut() = value.value().to_owned();
+        }
+        Ok(())
+    });
+    importer.import_str(&mut graph, text)?;
+    Ok(label.take())
+}
+
+#[test]
+fn labels_with_backslashes_and_quotes_survive_export_and_import() {
+    for value in [
+        "end\\",
+        "end\\\\",
+        "\\",
+        "\"",
+        "a\"b",
+        "a\\\"b",
+        "a\\\\\"b",
+        "C:\\new\\dir",
+        "\\\\srv",
+    ] {
+        let text = export_label(value);
+        let read = import_label(&text).unwrap_or_else(|error| panic!("{value:?}: {error}\n{text}"));
+        assert_eq!(read, value, "{text}");
+    }
+}
+
+#[test]
+fn dot_escapes_in_labels_are_written_unchanged() {
+    for value in ["one\\ntwo\\l", "\\N", "a\\\\b", "\\G \\r"] {
+        let text = export_label(value);
+        assert!(text.contains(&format!("label=\"{value}\"")), "{text}");
+        assert_eq!(import_label(&text).unwrap(), value);
+    }
+}
+
+#[test]
+fn quoted_keywords_are_identifiers() {
+    let mut graph = UGraph::<String>::simple();
+    let mut importer = DotImporter::new();
+    importer.set_vertex_factory(str::to_owned);
+    importer
+        .import_str(
+            &mut graph,
+            "graph { \"node\" [label=x]; \"subgraph\" -- \"edge\" }",
+        )
+        .unwrap();
+    assert!(graph.vertices().eq(["node", "subgraph", "edge"].iter()));
+}
+
+#[test]
+fn an_assignment_does_not_remove_a_vertex_of_the_same_name() {
+    let mut graph = UGraph::<String>::simple();
+    let mut importer = DotImporter::new();
+    importer.set_vertex_factory(str::to_owned);
+    importer
+        .import_str(&mut graph, "graph { a -- b; a = c }")
+        .unwrap();
+    assert_eq!((graph.vertex_count(), graph.edge_count()), (2, 1));
+}
+
+#[test]
+fn the_header_tells_the_direction_before_the_import() {
+    let header = read_header("/* c */ strict DiGraph \"my graph\" {\n a -> \"broken").unwrap();
+    assert!(header.directed && header.strict);
+    assert_eq!(header.graph_id.as_deref(), Some("my graph"));
+    let header = read_header("graph{}").unwrap();
+    assert!(!header.directed && !header.strict);
+    assert_eq!(header.graph_id, None);
+    for input in ["", "digraph", "digraph a b {", "\"graph\" {", "strict {"] {
+        assert!(
+            matches!(read_header(input), Err(IoError::Import(_))),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn graph_attribute_values_are_quoted_when_needed() {
+    let mut graph = UGraph::<i32>::simple();
+    graph.add_vertex(1);
+    let mut exporter = DotExporter::<i32, DefaultEdge>::new();
+    exporter.set_graph_attribute_provider(|| {
+        ["LR", "two words", "\"quoted\"", "a\"b\\"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| (format!("k{i}"), Attribute::from(value)))
+            .collect()
+    });
+    let text = exporter.export_to_string(&graph).unwrap();
+    assert!(
+        text.contains("  k0=LR;\n  k1=\"two words\";\n  k2=\"quoted\";\n  k3=\"a\\\"b\\\\\";\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn quoted_ids_must_end_at_their_last_quote() {
+    for id in ["\"a\"", "\"\"", "\"a\\\"b\"", "\"end\\\\\""] {
+        assert!(is_valid_id(id), "{id}");
+    }
+    for id in ["\"a\"b\"", "\"end\\\"", "\""] {
+        assert!(!is_valid_id(id), "{id}");
+    }
 }

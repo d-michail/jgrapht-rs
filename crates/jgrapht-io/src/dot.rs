@@ -20,20 +20,27 @@
 
 #![deny(missing_docs)]
 
+use crate::callbacks::{
+    self, EdgeFactory, ElementAttributeConsumer, GraphAttributeConsumer, VertexFactory,
+};
+use crate::parsing::{parse_error, too_deep};
 use crate::{
-    Attribute, AttributeMap, AttributeType, BaseExporter, GraphExporter, GraphImporter,
-    IntegerIdProvider, IoError, Result,
+    Attribute, AttributeMap, AttributeType, BaseExporter, CallbackError, GraphExporter,
+    GraphImporter, IntegerIdProvider, IoError, MAX_NESTING_DEPTH, Result,
 };
 use indexmap::{IndexMap, IndexSet};
 use jgrapht::{DefaultEdge, Graph, GraphMut};
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::io::{Read, Write};
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
-    Id(String),
+    /// An unquoted identifier, which can also be a keyword.
+    Word(String),
+    /// A quoted or HTML identifier.
+    Text(String),
     Arrow,
     LBrace,
     RBrace,
@@ -44,135 +51,207 @@ enum Token {
     Separator,
 }
 
-fn lex(input: &str) -> Result<Vec<Token>> {
-    let bytes = input.as_bytes();
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b if b.is_ascii_whitespace() => i += 1,
-            b'#' => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < bytes.len() && &bytes[i..i + 2] != b"*/" {
-                    i += 1;
-                }
-                if i + 1 >= bytes.len() {
-                    return Err(IoError::Import("unterminated DOT comment".into()));
-                }
-                i += 2;
-            }
-            b'{' => {
-                tokens.push(Token::LBrace);
-                i += 1;
-            }
-            b'}' => {
-                tokens.push(Token::RBrace);
-                i += 1;
-            }
-            b'[' => {
-                tokens.push(Token::LBracket);
-                i += 1;
-            }
-            b']' => {
-                tokens.push(Token::RBracket);
-                i += 1;
-            }
-            b'=' => {
-                tokens.push(Token::Equal);
-                i += 1;
-            }
-            b':' => {
-                tokens.push(Token::Colon);
-                i += 1;
-            }
-            b';' | b',' => {
-                tokens.push(Token::Separator);
-                i += 1;
-            }
-            b'-' if matches!(bytes.get(i + 1), Some(b'-' | b'>')) => {
-                tokens.push(Token::Arrow);
-                i += 2;
-            }
-            b'"' => {
-                i += 1;
-                let mut value = Vec::new();
-                while i < bytes.len() && bytes[i] != b'"' {
-                    if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'"') {
-                        value.push(b'"');
-                        i += 2;
-                    } else {
-                        value.push(bytes[i]);
-                        i += 1;
-                    }
-                }
-                if i == bytes.len() {
-                    return Err(IoError::Import("unterminated DOT string".into()));
-                }
-                i += 1;
-                tokens.push(Token::Id(String::from_utf8(value).map_err(|e| {
-                    IoError::Import(format!("invalid UTF-8 in DOT string: {e}"))
-                })?));
-            }
-            b'<' => {
-                let start = i;
-                let mut depth = 0isize;
-                let mut quoted = false;
-                while i < bytes.len() {
-                    match bytes[i] {
-                        b'"' => quoted = !quoted,
-                        b'<' if !quoted => depth += 1,
-                        b'>' if !quoted => {
-                            depth -= 1;
-                            if depth == 0 {
-                                i += 1;
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                if depth != 0 || quoted {
-                    return Err(IoError::Import("unterminated DOT HTML identifier".into()));
-                }
-                let raw = std::str::from_utf8(&bytes[start..i])
-                    .map_err(|e| IoError::Import(format!("invalid DOT UTF-8: {e}")))?;
-                tokens.push(Token::Id(raw[1..raw.len() - 1].to_owned()));
-            }
-            _ => {
-                let start = i;
-                while i < bytes.len() {
-                    let edge = bytes[i] == b'-' && matches!(bytes.get(i + 1), Some(b'-' | b'>'));
-                    if bytes[i].is_ascii_whitespace() || b"{}[]=:;,<>\"".contains(&bytes[i]) || edge
-                    {
-                        break;
-                    }
-                    i += 1;
-                }
-                if start == i {
-                    return Err(IoError::Import(format!("unexpected DOT byte {}", bytes[i])));
-                }
-                let value = std::str::from_utf8(&bytes[start..i])
-                    .map_err(|e| IoError::Import(format!("invalid DOT UTF-8: {e}")))?;
-                if !is_valid_unquoted_id(value) {
-                    return Err(IoError::Import(format!("invalid DOT identifier {value:?}")));
-                }
-                tokens.push(Token::Id(value.to_owned()));
+/// Reads a double-quoted string that starts at byte `start`.
+///
+/// Returns its value and the offset after the closing quote, or `None` when it is not terminated.
+/// Backslashes are ordinary characters except directly before a quote: there, each pair stands
+/// for one backslash, and an odd one makes the quote part of the string.
+fn read_quoted(text: &str, start: usize) -> Option<(String, usize)> {
+    let mut value = String::new();
+    let mut rest = start + 1;
+    loop {
+        let quote = rest + text[rest..].find('"')?;
+        let part = &text[rest..quote];
+        let content = part.trim_end_matches('\\');
+        let backslashes = part.len() - content.len();
+        value.push_str(content);
+        value.push_str(&part[content.len()..content.len() + backslashes / 2]);
+        rest = quote + 1;
+        if backslashes.is_multiple_of(2) {
+            return Some((value, rest));
+        }
+        value.push('"');
+    }
+}
+
+/// Writes `value` as a double-quoted DOT identifier.
+///
+/// Use it to export vertices, graphs or subgraphs whose identifiers are not plain DOT names: the
+/// exporter expects identifiers in DOT syntax. A `"` is written as `\"`, and the backslashes
+/// directly before a `"` or at the end of the value are doubled, because a single one would escape
+/// the quote. All other backslashes stay as they are, so the DOT escapes of labels (`\n`, `\l`,
+/// `\N`, ...) keep their meaning. [`DotImporter`] reads back exactly `value`.
+///
+/// ```
+/// use jgrapht_io::dot::quote_id;
+///
+/// assert_eq!(quote_id("Agios Nikolaos"), r#""Agios Nikolaos""#);
+/// assert_eq!(quote_id(r#"say "hi"\n"#), r#""say \"hi\"\n""#);
+/// assert_eq!(quote_id(r"C:\"), r#""C:\\""#);
+/// ```
+pub fn quote_id(value: &str) -> String {
+    let mut output = String::with_capacity(value.len() + 2);
+    output.push('"');
+    let mut backslashes = 0;
+    for character in value.chars() {
+        if character == '"' {
+            output.extend(std::iter::repeat_n('\\', backslashes + 1));
+        }
+        backslashes = if character == '\\' {
+            backslashes + 1
+        } else {
+            0
+        };
+        output.push(character);
+    }
+    output.extend(std::iter::repeat_n('\\', backslashes));
+    output.push('"');
+    output
+}
+
+/// Splits DOT text into tokens.
+struct Lexer<'a> {
+    text: &'a str,
+    position: usize,
+}
+
+impl Lexer<'_> {
+    fn error(&self, offset: usize, message: impl std::fmt::Display) -> IoError {
+        parse_error("DOT", self.text, offset, message)
+    }
+
+    /// Skips whitespace and comments.
+    fn skip(&mut self) -> Result<()> {
+        loop {
+            let rest = &self.text[self.position..];
+            let trimmed = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            self.position += rest.len() - trimmed.len();
+            if trimmed.starts_with('#') || trimmed.starts_with("//") {
+                self.position += trimmed.find('\n').unwrap_or(trimmed.len());
+            } else if let Some(comment) = trimmed.strip_prefix("/*") {
+                let length = comment
+                    .find("*/")
+                    .ok_or_else(|| self.error(self.position, "unterminated comment"))?;
+                self.position += length + 4;
+            } else {
+                return Ok(());
             }
         }
     }
-    Ok(tokens)
+
+    /// Returns the next token and the offset where it starts, or `None` at the end.
+    fn next(&mut self) -> Result<Option<(Token, usize)>> {
+        self.skip()?;
+        let start = self.position;
+        let bytes = self.text.as_bytes();
+        let Some(&first) = bytes.get(start) else {
+            return Ok(None);
+        };
+        let is_arrow = |i: usize| bytes[i] == b'-' && matches!(bytes.get(i + 1), Some(b'-' | b'>'));
+        let (token, end) = match first {
+            b'{' => (Token::LBrace, start + 1),
+            b'}' => (Token::RBrace, start + 1),
+            b'[' => (Token::LBracket, start + 1),
+            b']' => (Token::RBracket, start + 1),
+            b'=' => (Token::Equal, start + 1),
+            b':' => (Token::Colon, start + 1),
+            b';' | b',' => (Token::Separator, start + 1),
+            b'-' if is_arrow(start) => (Token::Arrow, start + 2),
+            b'"' => {
+                let (value, end) = read_quoted(self.text, start)
+                    .ok_or_else(|| self.error(start, "unterminated string"))?;
+                (Token::Text(value), end)
+            }
+            b'<' => {
+                let end = html_end(bytes, start)
+                    .ok_or_else(|| self.error(start, "unterminated HTML identifier"))?;
+                (Token::Text(self.text[start + 1..end - 1].to_owned()), end)
+            }
+            _ => {
+                let end = (start..bytes.len())
+                    .find(|&i| {
+                        bytes[i].is_ascii_whitespace()
+                            || b"{}[]=:;,<>\"".contains(&bytes[i])
+                            || is_arrow(i)
+                    })
+                    .unwrap_or(bytes.len());
+                let value = &self.text[start..end];
+                if !is_valid_unquoted_id(value) {
+                    let shown = if value.is_empty() { ">" } else { value };
+                    return Err(self.error(start, format_args!("invalid identifier {shown:?}")));
+                }
+                (Token::Word(value.to_owned()), end)
+            }
+        };
+        self.position = end;
+        Ok(Some((token, start)))
+    }
+}
+
+/// The offset after the `>` that closes the HTML identifier starting at `start`.
+fn html_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quoted = false;
+    for (i, byte) in bytes.iter().enumerate().skip(start) {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'<' if !quoted => depth += 1,
+            b'>' if !quoted => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The declaration at the start of a DOT document; see [`read_header`].
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DotHeader {
+    /// Whether the document declares a `digraph` rather than a `graph`.
+    pub directed: bool,
+    /// Whether the document is `strict`, so that parallel edges count as one.
+    pub strict: bool,
+    /// The identifier of the graph, if it has one.
+    pub graph_id: Option<String>,
+}
+
+/// Reads the declaration of a DOT document without reading its contents.
+///
+/// [`DotImporter`] fails when the direction of the document differs from that of the target graph.
+/// Use this function to choose the graph type first.
+///
+/// ```
+/// use jgrapht::{DiGraph, Graph, UGraph};
+/// use jgrapht_io::GraphImporter;
+/// use jgrapht_io::dot::{DotImporter, read_header};
+///
+/// let text = "digraph roads { a -> b }";
+/// let mut importer = DotImporter::new();
+/// importer.set_vertex_factory(|id| id.to_string());
+/// let edges = if read_header(text)?.directed {
+///     let mut graph = DiGraph::<String>::pseudo();
+///     importer.import_str(&mut graph, text)?;
+///     graph.edge_count()
+/// } else {
+///     let mut graph = UGraph::<String>::pseudo();
+///     importer.import_str(&mut graph, text)?;
+///     graph.edge_count()
+/// };
+/// assert_eq!(edges, 1);
+/// # Ok::<(), jgrapht_io::IoError>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns [`IoError::Import`] when `input` does not start with a DOT declaration up to its `{`.
+/// Errors in the rest of the document are not detected.
+pub fn read_header(input: &str) -> Result<DotHeader> {
+    Parser::new(input, true)?.header()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -182,98 +261,110 @@ struct Scope {
     edge: AttributeMap,
 }
 
-#[derive(Debug)]
-struct Parsed {
-    directed: bool,
-    strict: bool,
-    graph_id: Option<String>,
-    graph_attributes: AttributeMap,
-    nodes: IndexMap<String, AttributeMap>,
-    edges: Vec<(String, String, AttributeMap)>,
-}
-
-struct Parser {
-    tokens: Vec<Token>,
+struct Parser<'a> {
+    text: &'a str,
+    /// Tokens and the offsets where they start.
+    tokens: Vec<(Token, usize)>,
     position: usize,
-    directed: bool,
-    strict: bool,
-    graph_id: Option<String>,
+    depth: usize,
     graph_attributes: AttributeMap,
     nodes: IndexMap<String, AttributeMap>,
     edges: Vec<(String, String, AttributeMap)>,
 }
 
-impl Parser {
-    fn parse(input: &str) -> Result<Parsed> {
-        let mut p = Self {
-            tokens: lex(input)?,
+impl<'a> Parser<'a> {
+    /// Splits `text` into tokens; with `header_only` just those up to the first `{`.
+    fn new(text: &'a str, header_only: bool) -> Result<Self> {
+        let mut lexer = Lexer { text, position: 0 };
+        let mut tokens = Vec::new();
+        while let Some(token) = lexer.next()? {
+            let is_brace = token.0 == Token::LBrace;
+            tokens.push(token);
+            if header_only && is_brace {
+                break;
+            }
+        }
+        Ok(Self {
+            text,
+            tokens,
             position: 0,
-            directed: false,
-            strict: false,
-            graph_id: None,
+            depth: 0,
             graph_attributes: AttributeMap::new(),
             nodes: IndexMap::new(),
             edges: Vec::new(),
-        };
-        if p.keyword("strict") {
-            p.strict = true;
-        }
-        if p.keyword("digraph") {
-            p.directed = true;
-        } else if !p.keyword("graph") {
-            return Err(IoError::Import(
-                "DOT input must start with graph or digraph".into(),
-            ));
-        }
-        if matches!(p.peek(), Some(Token::Id(_))) {
-            p.graph_id = Some(p.id()?);
-        }
-        p.expect(Token::LBrace)?;
-        p.block(Scope::default(), true)?;
-        if p.position != p.tokens.len() {
-            return Err(IoError::Import("trailing DOT input".into()));
-        }
-        Ok(Parsed {
-            directed: p.directed,
-            strict: p.strict,
-            graph_id: p.graph_id,
-            graph_attributes: p.graph_attributes,
-            nodes: p.nodes,
-            edges: p.edges,
         })
     }
+
+    /// Parses a whole document into the header and the collected nodes, edges and attributes.
+    fn parse(text: &'a str) -> Result<(DotHeader, Self)> {
+        let mut parser = Self::new(text, false)?;
+        let header = parser.header()?;
+        parser.block(Scope::default(), true)?;
+        if parser.position != parser.tokens.len() {
+            return Err(parser.error("unexpected input after the graph"));
+        }
+        Ok((header, parser))
+    }
+
+    /// Reads the declaration, including its `{`.
+    fn header(&mut self) -> Result<DotHeader> {
+        let strict = self.keyword("strict");
+        let directed = self.keyword("digraph");
+        if !directed && !self.keyword("graph") {
+            return Err(self.error("expected graph or digraph"));
+        }
+        let graph_id = match self.peek() {
+            Some(Token::Word(_) | Token::Text(_)) => Some(self.id()?),
+            _ => None,
+        };
+        self.expect(Token::LBrace, "'{'")?;
+        Ok(DotHeader {
+            directed,
+            strict,
+            graph_id,
+        })
+    }
+
+    /// An error at the current token, or at the end of the input.
+    fn error(&self, message: &str) -> IoError {
+        let offset = self
+            .tokens
+            .get(self.position)
+            .map_or(self.text.len(), |(_, offset)| *offset);
+        parse_error("DOT", self.text, offset, message)
+    }
+
+    fn token(&self, position: usize) -> Option<&Token> {
+        self.tokens.get(position).map(|(token, _)| token)
+    }
+
     fn peek(&self) -> Option<&Token> {
-        self.tokens.get(self.position)
+        self.token(self.position)
     }
     fn keyword(&mut self, word: &str) -> bool {
-        if matches!(self.peek(), Some(Token::Id(v)) if v.eq_ignore_ascii_case(word)) {
+        if matches!(self.peek(), Some(Token::Word(v)) if v.eq_ignore_ascii_case(word)) {
             self.position += 1;
             true
         } else {
             false
         }
     }
-    fn expect(&mut self, token: Token) -> Result<()> {
+    fn expect(&mut self, token: Token, name: &str) -> Result<()> {
         if self.peek() == Some(&token) {
             self.position += 1;
             Ok(())
         } else {
-            Err(IoError::Import(format!(
-                "DOT token {}: expected {token:?}",
-                self.position
-            )))
+            Err(self.error(&format!("expected {name}")))
         }
     }
     fn id(&mut self) -> Result<String> {
-        match self.tokens.get(self.position).cloned() {
-            Some(Token::Id(v)) => {
+        match self.peek() {
+            Some(Token::Word(v) | Token::Text(v)) => {
+                let id = v.clone();
                 self.position += 1;
-                Ok(v)
+                Ok(id)
             }
-            _ => Err(IoError::Import(format!(
-                "DOT token {}: expected identifier",
-                self.position
-            ))),
+            _ => Err(self.error("expected identifier")),
         }
     }
     fn attributes(&mut self) -> Result<AttributeMap> {
@@ -282,14 +373,14 @@ impl Parser {
             self.position += 1;
             while self.peek() != Some(&Token::RBracket) {
                 if self.peek().is_none() {
-                    return Err(IoError::Import("unterminated DOT attribute list".into()));
+                    return Err(self.error("unterminated attribute list"));
                 }
                 if self.peek() == Some(&Token::Separator) {
                     self.position += 1;
                     continue;
                 }
                 let key = self.id()?;
-                self.expect(Token::Equal)?;
+                self.expect(Token::Equal, "'='")?;
                 attrs.insert(key, Attribute::from(self.id()?));
                 if self.peek() == Some(&Token::Separator) {
                     self.position += 1;
@@ -303,10 +394,14 @@ impl Parser {
         self.nodes.entry(id).or_insert_with(|| defaults.clone());
     }
     fn endpoint(&mut self, scope: &Scope) -> Result<IndexSet<String>> {
-        if self.keyword("subgraph") && matches!(self.peek(), Some(Token::Id(_))) {
+        if self.keyword("subgraph") && matches!(self.peek(), Some(Token::Word(_) | Token::Text(_)))
+        {
             self.position += 1;
         }
         if self.peek() == Some(&Token::LBrace) {
+            if self.depth == MAX_NESTING_DEPTH {
+                return Err(too_deep("DOT", self.text, self.tokens[self.position].1));
+            }
             self.position += 1;
             return self.block(scope.clone(), false);
         }
@@ -318,24 +413,26 @@ impl Parser {
         self.add_node(id.clone(), &scope.node);
         Ok(IndexSet::from([id]))
     }
+    /// Reads the statements of a block up to its `}` and returns the nodes it mentions.
     fn block(&mut self, mut scope: Scope, top: bool) -> Result<IndexSet<String>> {
+        self.depth += 1;
         let mut members = IndexSet::new();
         while self.peek() != Some(&Token::RBrace) {
             if self.peek().is_none() {
-                return Err(IoError::Import("unterminated DOT graph".into()));
+                return Err(self.error("unterminated block, expected '}'"));
             }
             if self.peek() == Some(&Token::Separator) {
                 self.position += 1;
                 continue;
             }
             let kind = match self.peek() {
-                Some(Token::Id(v)) if v.eq_ignore_ascii_case("graph") => Some(0),
-                Some(Token::Id(v)) if v.eq_ignore_ascii_case("node") => Some(1),
-                Some(Token::Id(v)) if v.eq_ignore_ascii_case("edge") => Some(2),
+                Some(Token::Word(v)) if v.eq_ignore_ascii_case("graph") => Some(0),
+                Some(Token::Word(v)) if v.eq_ignore_ascii_case("node") => Some(1),
+                Some(Token::Word(v)) if v.eq_ignore_ascii_case("edge") => Some(2),
                 _ => None,
             };
             if let Some(kind) = kind
-                && self.tokens.get(self.position + 1) == Some(&Token::LBracket)
+                && self.token(self.position + 1) == Some(&Token::LBracket)
             {
                 self.position += 1;
                 let attrs = self.attributes()?;
@@ -351,28 +448,18 @@ impl Parser {
                 }
                 continue;
             }
-            let left = self.endpoint(&scope)?;
-            members.extend(left.iter().cloned());
-            if self.peek() == Some(&Token::Equal) {
-                if left.len() != 1 {
-                    return Err(IoError::Import("invalid DOT graph attribute".into()));
-                }
+            if self.token(self.position + 1) == Some(&Token::Equal) {
+                let key = self.id()?;
                 self.position += 1;
-                let value = self.id()?;
-                let key = left
-                    .first()
-                    .cloned()
-                    .ok_or_else(|| IoError::Import("invalid DOT graph attribute".into()))?;
-                self.nodes.shift_remove(&key);
-                members.shift_remove(&key);
-                scope
-                    .graph
-                    .insert(key.clone(), Attribute::from(value.clone()));
+                let value = Attribute::from(self.id()?);
                 if top {
-                    self.graph_attributes.insert(key, Attribute::from(value));
+                    self.graph_attributes.insert(key.clone(), value.clone());
                 }
+                scope.graph.insert(key, value);
                 continue;
             }
+            let left = self.endpoint(&scope)?;
+            members.extend(left.iter().cloned());
             let mut groups = Vec::new();
             let mut previous = left;
             while self.peek() == Some(&Token::Arrow) {
@@ -405,16 +492,10 @@ impl Parser {
             }
         }
         self.position += 1;
+        self.depth -= 1;
         Ok(members)
     }
 }
-
-type VertexFactory<V> = Box<dyn FnMut(&str) -> std::result::Result<V, crate::CallbackError>>;
-type VertexAttrsFactory<V> = Box<dyn FnMut(&str, &AttributeMap) -> V>;
-type EdgeAttrsFactory<E> = Box<dyn FnMut(&AttributeMap) -> E>;
-type GraphAttrConsumer = Box<dyn FnMut(&str, &Attribute) -> Result<()>>;
-type VertexAttrConsumer<V> = Box<dyn FnMut(&V, &str, &Attribute) -> Result<()>>;
-type EdgeAttrConsumer<E> = Box<dyn FnMut(&E, &str, &Attribute) -> Result<()>>;
 
 /// Imports a graph from Graphviz DOT.
 ///
@@ -422,22 +503,27 @@ type EdgeAttrConsumer<E> = Box<dyn FnMut(&E, &str, &Attribute) -> Result<()>>;
 /// `digraph` declaration and it must support any loops or parallel edges in the
 /// input. Vertex identifiers are reported to the vertex-attribute consumer
 /// under the key `ID`; a named graph identifier is similarly reported to the
-/// graph-attribute consumer.
+/// graph-attribute consumer. [`read_header`] tells the direction of a document
+/// before you choose the graph type.
+///
+/// Quoted strings are read as [`quote_id`] describes: only `\"` and the
+/// backslashes before a quote are decoded, and escapes such as `\n` stay in the
+/// value. Blocks may be nested [`MAX_NESTING_DEPTH`] levels deep. Syntax errors
+/// are [`IoError::Import`] with a message that starts with
+/// `DOT line L, column C:`.
 pub struct DotImporter<V, E = DefaultEdge> {
     vertex_factory: Option<VertexFactory<V>>,
-    vertex_attrs_factory: Option<VertexAttrsFactory<V>>,
-    edge_attrs_factory: Option<EdgeAttrsFactory<E>>,
-    graph_attr_consumer: Option<GraphAttrConsumer>,
-    vertex_attr_consumer: Option<VertexAttrConsumer<V>>,
-    edge_attr_consumer: Option<EdgeAttrConsumer<E>>,
+    edge_factory: Option<EdgeFactory<E>>,
+    graph_attr_consumer: Option<GraphAttributeConsumer>,
+    vertex_attr_consumer: Option<ElementAttributeConsumer<V>>,
+    edge_attr_consumer: Option<ElementAttributeConsumer<E>>,
 }
 impl<V, E> DotImporter<V, E> {
     /// Creates an importer which uses the destination graph's suppliers.
     pub fn new() -> Self {
         Self {
             vertex_factory: None,
-            vertex_attrs_factory: None,
-            edge_attrs_factory: None,
+            edge_factory: None,
             graph_attr_consumer: None,
             vertex_attr_consumer: None,
             edge_attr_consumer: None,
@@ -447,8 +533,7 @@ impl<V, E> DotImporter<V, E> {
     ///
     /// Configuring this factory replaces any attributes-aware vertex factory.
     pub fn set_vertex_factory(&mut self, mut f: impl FnMut(&str) -> V + 'static) {
-        self.vertex_factory = Some(Box::new(move |id| Ok(f(id))));
-        self.vertex_attrs_factory = None;
+        self.vertex_factory = Some(Box::new(move |id, _| Ok(f(id))));
     }
 
     /// Like [`set_vertex_factory`](Self::set_vertex_factory) for a factory that can fail, for
@@ -460,10 +545,9 @@ impl<V, E> DotImporter<V, E> {
     /// Returns an [`IoError`] if reading or writing fails, if the input is malformed, or if a user callback fails.
     pub fn try_set_vertex_factory(
         &mut self,
-        f: impl FnMut(&str) -> std::result::Result<V, crate::CallbackError> + 'static,
+        mut f: impl FnMut(&str) -> std::result::Result<V, crate::CallbackError> + 'static,
     ) {
-        self.vertex_factory = Some(Box::new(f));
-        self.vertex_attrs_factory = None;
+        self.vertex_factory = Some(Box::new(move |id, _| f(id)));
     }
     /// Sets a factory which creates vertices from identifiers and attributes.
     ///
@@ -472,17 +556,35 @@ impl<V, E> DotImporter<V, E> {
     /// identifier-only vertex factory.
     pub fn set_vertex_with_attributes_factory(
         &mut self,
-        f: impl FnMut(&str, &AttributeMap) -> V + 'static,
+        mut f: impl FnMut(&str, &AttributeMap) -> V + 'static,
     ) {
-        self.vertex_attrs_factory = Some(Box::new(f));
-        self.vertex_factory = None;
+        self.vertex_factory = Some(Box::new(move |id, attributes| Ok(f(id, attributes))));
+    }
+    /// Like [`set_vertex_with_attributes_factory`](Self::set_vertex_with_attributes_factory) for a
+    /// factory that can fail, for example because an attribute is missing or invalid. Its error
+    /// stops the import and is returned as [`IoError::Callback`] with the factory's error as the
+    /// source.
+    pub fn try_set_vertex_with_attributes_factory(
+        &mut self,
+        factory: impl FnMut(&str, &AttributeMap) -> Result<V, CallbackError> + 'static,
+    ) {
+        self.vertex_factory = Some(Box::new(factory));
     }
     /// Sets a factory which creates edges from their DOT attributes.
     pub fn set_edge_with_attributes_factory(
         &mut self,
-        f: impl FnMut(&AttributeMap) -> E + 'static,
+        mut f: impl FnMut(&AttributeMap) -> E + 'static,
     ) {
-        self.edge_attrs_factory = Some(Box::new(f));
+        self.edge_factory = Some(Box::new(move |attributes| Ok(f(attributes))));
+    }
+    /// Like [`set_edge_with_attributes_factory`](Self::set_edge_with_attributes_factory) for a
+    /// factory that can fail. Its error stops the import and is returned as [`IoError::Callback`]
+    /// with the factory's error as the source.
+    pub fn try_set_edge_with_attributes_factory(
+        &mut self,
+        factory: impl FnMut(&AttributeMap) -> Result<E, CallbackError> + 'static,
+    ) {
+        self.edge_factory = Some(Box::new(factory));
     }
     /// Sets the consumer notified for every graph attribute.
     ///
@@ -537,14 +639,14 @@ where
     fn import_graph<R: Read>(&mut self, graph: &mut G, mut input: R) -> Result<()> {
         let mut text = String::new();
         input.read_to_string(&mut text)?;
-        let parsed = Parser::parse(&text)?;
-        if parsed.directed != graph.graph_type().directed {
+        let (header, parsed) = Parser::parse(&text)?;
+        if header.directed != graph.graph_type().directed {
             return Err(IoError::Import(
                 "DOT graph direction does not match target graph".into(),
             ));
         }
         if let Some(consumer) = self.graph_attr_consumer.as_mut() {
-            if let Some(id) = &parsed.graph_id {
+            if let Some(id) = &header.graph_id {
                 consumer("ID", &Attribute::from(id.clone()))?;
             }
             for (k, v) in &parsed.graph_attributes {
@@ -553,10 +655,8 @@ where
         }
         let mut vertices = HashMap::new();
         for (id, attrs) in &parsed.nodes {
-            let vertex = if let Some(f) = self.vertex_attrs_factory.as_mut() {
-                f(id, attrs)
-            } else if let Some(f) = self.vertex_factory.as_mut() {
-                f(id).map_err(IoError::Callback)?
+            let vertex = if let Some(f) = self.vertex_factory.as_mut() {
+                f(id, attrs).map_err(IoError::Callback)?
             } else {
                 graph.new_vertex()?
             };
@@ -575,22 +675,16 @@ where
         }
         let mut seen = HashSet::new();
         for (source, target, attrs) in parsed.edges {
-            let key = if parsed.directed || source <= target {
+            let key = if header.directed || source <= target {
                 (source.clone(), target.clone())
             } else {
                 (target.clone(), source.clone())
             };
-            if parsed.strict && !seen.insert(key) {
+            if header.strict && !seen.insert(key) {
                 continue;
             }
             let (from, to) = (&vertices[&source], &vertices[&target]);
-            let edge = if let Some(f) = self.edge_attrs_factory.as_mut() {
-                let e = f(&attrs);
-                graph.add_edge_with(from, to, e.clone())?.then_some(e)
-            } else {
-                graph.add_edge(from, to)?
-            }
-            .ok_or_else(|| IoError::Import("graph rejected DOT edge".into()))?;
+            let edge = callbacks::add_edge(graph, &mut self.edge_factory, from, to, &attrs, "DOT")?;
             if let Some(c) = self.edge_attr_consumer.as_mut() {
                 for (k, v) in &attrs {
                     c(&edge, k, v)?;
@@ -636,12 +730,27 @@ fn is_valid_unquoted_id(value: &str) -> bool {
 /// Returns whether `value` is a syntactically valid DOT identifier.
 ///
 /// Valid identifiers are alphabetic/underscore names, DOT numeric literals,
-/// double-quoted strings, or HTML strings enclosed in angle brackets.
+/// double-quoted strings, or HTML strings enclosed in angle brackets. A
+/// double-quoted string must end at its last character: a quote inside it needs
+/// an escape, see [`quote_id`].
 pub fn is_valid_id(value: &str) -> bool {
-    (value.len() >= 2 && value.starts_with('"') && value.ends_with('"'))
+    (value.starts_with('"') && read_quoted(value, 0).is_some_and(|(_, end)| end == value.len()))
         || (value.len() >= 2 && value.starts_with('<') && value.ends_with('>'))
         || is_valid_unquoted_id(value)
 }
+/// Renders the value of a graph attribute, which may already be written in DOT syntax.
+fn graph_attribute_value(value: &Attribute) -> Cow<'_, str> {
+    if matches!(
+        value.attribute_type(),
+        AttributeType::Html | AttributeType::Identifier
+    ) || is_valid_id(value.value())
+    {
+        Cow::Borrowed(value.value())
+    } else {
+        Cow::Owned(quote_id(value.value()))
+    }
+}
+
 fn render_attributes(attrs: AttributeMap) -> String {
     if attrs.is_empty() {
         return String::new();
@@ -653,7 +762,7 @@ fn render_attributes(attrs: AttributeMap) -> String {
         match value.attribute_type() {
             AttributeType::Html => out.push_str(&format!("<{}>", value.value())),
             AttributeType::Identifier => out.push_str(value.value()),
-            _ => out.push_str(&format!("\"{}\"", value.value().replace('"', "\\\""))),
+            _ => out.push_str(&quote_id(value.value())),
         }
         out.push(' ');
     }
@@ -693,7 +802,9 @@ type SubgraphProvider<V, E> = Box<dyn Fn() -> IndexMap<String, DotSubgraph<V, E>
 /// Vertices receive sequential integer identifiers by default. A graph ID,
 /// graph/vertex/edge attributes, and named subgraphs can be supplied through
 /// providers. Generated graph, vertex, and subgraph identifiers are validated
-/// against DOT's identifier grammar.
+/// against DOT's identifier grammar; [`quote_id`] turns any text into a valid
+/// identifier. Attribute values are quoted the same way, except HTML values and
+/// identifiers ([`AttributeType::Html`], [`AttributeType::Identifier`]).
 pub struct DotExporter<V, E> {
     base: BaseExporter<V, E>,
     subgraph_provider: Option<SubgraphProvider<V, E>>,
@@ -724,6 +835,9 @@ where
         self.base.set_graph_id_provider(p);
     }
     /// Sets the function that supplies the attributes of the graph.
+    ///
+    /// A value that is a DOT identifier, including one in quotes, is written as it is; any other
+    /// value is quoted.
     pub fn set_graph_attribute_provider(&mut self, p: impl Fn() -> AttributeMap + 'static) {
         self.base.set_graph_attribute_provider(p);
     }
@@ -785,7 +899,7 @@ where
         )?;
         if let Some(attrs) = self.base.graph_attributes() {
             for (k, v) in attrs {
-                writeln!(output, "  {k}={};", v.value())?;
+                writeln!(output, "  {k}={};", graph_attribute_value(&v))?;
             }
         }
         let mut ids = HashMap::new();
@@ -829,7 +943,7 @@ where
                     )?;
                 }
                 for (k, v) in subgraph.graph_attributes {
-                    writeln!(output, "    {k}={};", v.value())?;
+                    writeln!(output, "    {k}={};", graph_attribute_value(&v))?;
                 }
                 for vertex in &subgraph.vertices {
                     writeln!(

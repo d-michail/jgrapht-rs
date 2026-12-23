@@ -20,10 +20,15 @@
 
 #![deny(missing_docs)]
 
+use crate::callbacks::{
+    self, EdgeFactory, ElementAttributeConsumer, GraphAttributeConsumer, VertexFactory,
+};
 use crate::exporter::format_f64;
+use crate::parsing::{parse_error, too_deep};
 use crate::{
-    Attribute, AttributeMap, AttributeType, BaseExporter, EventDrivenImporter, GraphExporter,
-    GraphImporter, ImportEvent, IntegerIdProvider, IoError, Result,
+    Attribute, AttributeMap, AttributeType, BaseExporter, CallbackError, EventDrivenImporter,
+    GraphExporter, GraphImporter, ImportEvent, IntegerIdProvider, IoError, MAX_NESTING_DEPTH,
+    Result,
 };
 use indexmap::IndexMap;
 use jgrapht::{Graph, GraphMut};
@@ -103,15 +108,19 @@ impl Value {
 }
 
 struct Parser<'a> {
+    text: &'a str,
     bytes: &'a [u8],
     position: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
     fn new(input: &'a str) -> Self {
         Self {
+            text: input,
             bytes: input.as_bytes(),
             position: 0,
+            depth: 0,
         }
     }
 
@@ -125,10 +134,22 @@ impl<'a> Parser<'a> {
     }
 
     fn error<T>(&self, message: &str) -> Result<T> {
-        Err(IoError::Import(format!(
-            "JSON byte {}: {message}",
-            self.position
-        )))
+        self.error_at(self.position, message)
+    }
+
+    fn error_at<T>(&self, offset: usize, message: &str) -> Result<T> {
+        Err(parse_error("JSON", self.text, offset, message))
+    }
+
+    /// Reads a nested value with `read`, unless it is nested too deeply.
+    fn nested(&mut self, read: fn(&mut Self) -> Result<Value>) -> Result<Value> {
+        if self.depth == MAX_NESTING_DEPTH {
+            return Err(too_deep("JSON", self.text, self.position));
+        }
+        self.depth += 1;
+        let value = read(self)?;
+        self.depth -= 1;
+        Ok(value)
     }
 
     fn whitespace(&mut self) {
@@ -155,8 +176,8 @@ impl<'a> Parser<'a> {
         self.whitespace();
         match self.bytes.get(self.position).copied() {
             Some(b'"') => self.string().map(Value::String),
-            Some(b'{') => self.object(),
-            Some(b'[') => self.array(),
+            Some(b'{') => self.nested(Self::object),
+            Some(b'[') => self.nested(Self::array),
             Some(b't') => self.literal(b"true", Value::Bool(true)),
             Some(b'f') => self.literal(b"false", Value::Bool(false)),
             Some(b'n') => self.literal(b"null", Value::Null),
@@ -176,81 +197,83 @@ impl<'a> Parser<'a> {
     }
 
     fn string(&mut self) -> Result<String> {
+        let open = self.position;
         self.consume(b'"')?;
         let mut output = String::new();
-        while let Some(byte) = self.bytes.get(self.position).copied() {
-            self.position += 1;
-            match byte {
-                b'"' => return Ok(output),
-                b'\\' => {
-                    let escape = *self
-                        .bytes
-                        .get(self.position)
-                        .ok_or_else(|| IoError::Import("JSON string ends after escape".into()))?;
+        loop {
+            let start = self.position;
+            // Everything up to the next quote, escape or control character is copied as it is.
+            while self
+                .bytes
+                .get(self.position)
+                .is_some_and(|byte| !matches!(byte, b'"' | b'\\' | 0..=31))
+            {
+                self.position += 1;
+            }
+            output.push_str(&self.text[start..self.position]);
+            match self.bytes.get(self.position) {
+                Some(b'"') => {
                     self.position += 1;
-                    match escape {
-                        b'"' => output.push('"'),
-                        b'\\' => output.push('\\'),
-                        b'/' => output.push('/'),
-                        b'b' => output.push('\u{0008}'),
-                        b'f' => output.push('\u{000c}'),
-                        b'n' => output.push('\n'),
-                        b'r' => output.push('\r'),
-                        b't' => output.push('\t'),
-                        b'u' => {
-                            let code = self.hex4()?;
-                            if (0xd800..=0xdbff).contains(&code) {
-                                if self.bytes.get(self.position..self.position + 2) != Some(b"\\u")
-                                {
-                                    return self.error("high surrogate without low surrogate");
-                                }
-                                self.position += 2;
-                                let low = self.hex4()?;
-                                if !(0xdc00..=0xdfff).contains(&low) {
-                                    return self.error("invalid low surrogate");
-                                }
-                                let scalar = 0x10000
-                                    + ((u32::from(code) - 0xd800) << 10)
-                                    + (u32::from(low) - 0xdc00);
-                                output.push(char::from_u32(scalar).ok_or_else(|| {
-                                    IoError::Import("invalid JSON Unicode escape".into())
-                                })?);
-                            } else {
-                                output.push(char::from_u32(u32::from(code)).ok_or_else(|| {
-                                    IoError::Import("invalid JSON Unicode escape".into())
-                                })?);
-                            }
-                        }
-                        _ => return self.error("invalid string escape"),
-                    }
+                    return Ok(output);
                 }
-                0..=31 => return self.error("control character in string"),
-                _ => {
-                    let start = self.position - 1;
-                    let text = std::str::from_utf8(&self.bytes[start..])
-                        .map_err(|_| IoError::Import("JSON is not valid UTF-8".into()))?;
-                    let ch = text
-                        .chars()
-                        .next()
-                        .ok_or_else(|| IoError::Import("unexpected end of JSON string".into()))?;
-                    output.push(ch);
-                    self.position = start + ch.len_utf8();
-                }
+                Some(b'\\') => output.push(self.escape()?),
+                Some(_) => return self.error("control character in string"),
+                None => return self.error_at(open, "unterminated string"),
             }
         }
-        self.error("unterminated string")
     }
 
-    fn hex4(&mut self) -> Result<u16> {
-        let bytes = self
-            .bytes
-            .get(self.position..self.position + 4)
-            .ok_or_else(|| IoError::Import("short JSON Unicode escape".into()))?;
-        let text = std::str::from_utf8(bytes)
-            .map_err(|_| IoError::Import("invalid JSON Unicode escape".into()))?;
-        let value = u16::from_str_radix(text, 16)
-            .map_err(|_| IoError::Import("invalid JSON Unicode escape".into()))?;
-        self.position += 4;
+    /// Reads an escape; errors point at its backslash.
+    fn escape(&mut self) -> Result<char> {
+        let start = self.position;
+        let Some(escape) = self.bytes.get(start + 1) else {
+            return self.error_at(start, "string ends after an escape character");
+        };
+        self.position += 2;
+        Ok(match escape {
+            b'"' => '"',
+            b'\\' => '\\',
+            b'/' => '/',
+            b'b' => '\u{0008}',
+            b'f' => '\u{000c}',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => {
+                let mut code = self.hex4(start)?;
+                if (0xd800..=0xdbff).contains(&code) {
+                    if self.bytes.get(self.position..self.position + 2) != Some(b"\\u") {
+                        return self.error_at(start, "high surrogate without low surrogate");
+                    }
+                    self.position += 2;
+                    let low = self.hex4(start)?;
+                    if !(0xdc00..=0xdfff).contains(&low) {
+                        return self.error_at(start, "invalid low surrogate");
+                    }
+                    code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                }
+                match char::from_u32(code) {
+                    Some(character) => character,
+                    None => return self.error_at(start, "low surrogate without high surrogate"),
+                }
+            }
+            _ => return self.error_at(start, "invalid string escape"),
+        })
+    }
+
+    fn hex4(&mut self, escape_start: usize) -> Result<u32> {
+        let mut value = 0;
+        for _ in 0..4 {
+            let digit = self
+                .bytes
+                .get(self.position)
+                .and_then(|byte| char::from(*byte).to_digit(16));
+            let Some(digit) = digit else {
+                return self.error_at(escape_start, "invalid Unicode escape");
+            };
+            value = value * 16 + digit;
+            self.position += 1;
+        }
         Ok(value)
     }
 
@@ -304,9 +327,7 @@ impl<'a> Parser<'a> {
                 return self.error("exponent requires digits");
             }
         }
-        std::str::from_utf8(&self.bytes[start..self.position])
-            .map(str::to_owned)
-            .map_err(|_| IoError::Import("JSON number is not valid UTF-8".into()))
+        Ok(self.text[start..self.position].to_owned())
     }
 
     fn array(&mut self) -> Result<Value> {
@@ -396,6 +417,9 @@ pub type JsonEdge = (String, String, f64);
 /// generated singleton identifiers. Arrays and objects nested inside node or
 /// edge attributes are retained as compact JSON strings. Edges without a
 /// numeric `weight` attribute receive weight `1.0`.
+///
+/// Values may be nested [`MAX_NESTING_DEPTH`] levels deep. Syntax errors are
+/// [`IoError::Import`] with a message that starts with `JSON line L, column C:`.
 pub struct JsonEventDrivenImporter {
     vertices_collection: String,
     edges_collection: String,
@@ -425,23 +449,22 @@ impl JsonEventDrivenImporter {
     pub fn set_edges_collection_name(&mut self, name: impl Into<String>) {
         self.edges_collection = name.into();
     }
-}
 
-impl EventDrivenImporter for JsonEventDrivenImporter {
-    type Vertex = String;
-    type Edge = JsonEdge;
-
-    fn import_events<R, F>(&mut self, mut input: R, mut emit: F) -> Result<()>
+    /// Parses `input` and passes the graph attributes, the nodes and the edges to `emit`.
+    fn read<R, F>(&self, mut input: R, mut emit: F) -> Result<()>
     where
         R: Read,
-        F: FnMut(ImportEvent<Self::Vertex, Self::Edge>) -> Result<()>,
+        F: FnMut(Item) -> Result<()>,
     {
         let mut text = String::new();
         input.read_to_string(&mut text)?;
         let Value::Object(root) = Parser::new(&text).parse()? else {
             return Err(IoError::Import("JSON graph root must be an object".into()));
         };
-        emit(ImportEvent::Start)?;
+        emit(Item::Graph(object_attributes(
+            &root,
+            &[&self.vertices_collection, &self.edges_collection],
+        )))?;
         let nodes = root.get(&self.vertices_collection).ok_or_else(|| {
             IoError::Import(format!(
                 "JSON graph has no {:?} collection",
@@ -465,10 +488,7 @@ impl EventDrivenImporter for JsonEventDrivenImporter {
                 singleton += 1;
                 id
             };
-            emit(ImportEvent::VertexWithAttributes(
-                id,
-                object_attributes(node, &["id"]),
-            ))?;
+            emit(Item::Node(id, object_attributes(node, &["id"])))?;
         }
         let edges = root.get(&self.edges_collection).ok_or_else(|| {
             IoError::Import(format!(
@@ -511,18 +531,49 @@ impl EventDrivenImporter for JsonEventDrivenImporter {
                 })
                 .and_then(|value| value.value().parse().ok())
                 .unwrap_or(1.0);
-            emit(ImportEvent::EdgeWithAttributes(
-                (source, target, weight),
+            emit(Item::Edge {
+                id: edge.get("id").map(Value::attribute),
+                edge: (source, target, weight),
                 attributes,
-            ))?;
+            })?;
         }
-        emit(ImportEvent::End)
+        Ok(())
     }
 }
 
-type VertexFactory<V> =
-    Box<dyn FnMut(&str, &AttributeMap) -> std::result::Result<V, crate::CallbackError>>;
-type EdgeFactory<E> = Box<dyn FnMut(&AttributeMap) -> E>;
+/// A part of a JSON graph.
+enum Item {
+    /// The members of the root object other than the two collections; always the first item.
+    Graph(AttributeMap),
+    Node(String, AttributeMap),
+    Edge {
+        id: Option<Attribute>,
+        edge: JsonEdge,
+        attributes: AttributeMap,
+    },
+}
+
+impl EventDrivenImporter for JsonEventDrivenImporter {
+    type Vertex = String;
+    type Edge = JsonEdge;
+
+    fn import_events<R, F>(&mut self, input: R, mut emit: F) -> Result<()>
+    where
+        R: Read,
+        F: FnMut(ImportEvent<Self::Vertex, Self::Edge>) -> Result<()>,
+    {
+        self.read(input, |item| {
+            emit(match item {
+                Item::Graph(_) => ImportEvent::Start,
+                Item::Node(id, attributes) => ImportEvent::VertexWithAttributes(id, attributes),
+                Item::Edge {
+                    edge, attributes, ..
+                } => ImportEvent::EdgeWithAttributes(edge, attributes),
+            })
+        })?;
+        emit(ImportEvent::End)
+    }
+}
 
 /// Imports a graph from JGraphT's JSON interchange format.
 ///
@@ -530,10 +581,17 @@ type EdgeFactory<E> = Box<dyn FnMut(&AttributeMap) -> E>;
 /// as loops and parallel edges. Vertices and edges are created through the
 /// destination graph's suppliers unless custom factories are configured. A
 /// numeric edge `weight` is applied when the destination graph is weighted.
+///
+/// Attribute consumers receive the members of the root object, of each node and
+/// of each edge. Identifiers of nodes, and of edges that have one, are reported
+/// as the attribute `ID`.
 pub struct JsonImporter<V, E> {
     parser: JsonEventDrivenImporter,
     vertex_factory: Option<VertexFactory<V>>,
     edge_factory: Option<EdgeFactory<E>>,
+    graph_attribute_consumer: Option<GraphAttributeConsumer>,
+    vertex_attribute_consumer: Option<ElementAttributeConsumer<V>>,
+    edge_attribute_consumer: Option<ElementAttributeConsumer<E>>,
 }
 
 impl<V, E> Default for JsonImporter<V, E> {
@@ -542,6 +600,9 @@ impl<V, E> Default for JsonImporter<V, E> {
             parser: JsonEventDrivenImporter::new(),
             vertex_factory: None,
             edge_factory: None,
+            graph_attribute_consumer: None,
+            vertex_attribute_consumer: None,
+            edge_attribute_consumer: None,
         }
     }
 }
@@ -581,15 +642,69 @@ impl<V, E> JsonImporter<V, E> {
         self.vertex_factory = Some(Box::new(move |id, attributes| Ok(factory(id, attributes))));
     }
 
+    /// Like [`set_vertex_with_attributes_factory`](Self::set_vertex_with_attributes_factory) for a
+    /// factory that can fail, for example because an attribute is missing or invalid. Its error
+    /// stops the import and is returned as [`IoError::Callback`] with the factory's error as the
+    /// source.
+    pub fn try_set_vertex_with_attributes_factory(
+        &mut self,
+        factory: impl FnMut(&str, &AttributeMap) -> Result<V, CallbackError> + 'static,
+    ) {
+        self.vertex_factory = Some(Box::new(factory));
+    }
+
     /// Sets a factory which creates edges from their JSON attributes.
     ///
     /// The supplied map excludes the reserved members `id`, `source`, and
     /// `target`.
     pub fn set_edge_with_attributes_factory(
         &mut self,
-        factory: impl FnMut(&AttributeMap) -> E + 'static,
+        mut factory: impl FnMut(&AttributeMap) -> E + 'static,
+    ) {
+        self.edge_factory = Some(Box::new(move |attributes| Ok(factory(attributes))));
+    }
+
+    /// Like [`set_edge_with_attributes_factory`](Self::set_edge_with_attributes_factory) for a
+    /// factory that can fail. Its error stops the import and is returned as [`IoError::Callback`]
+    /// with the factory's error as the source.
+    pub fn try_set_edge_with_attributes_factory(
+        &mut self,
+        factory: impl FnMut(&AttributeMap) -> Result<E, CallbackError> + 'static,
     ) {
         self.edge_factory = Some(Box::new(factory));
+    }
+
+    /// Sets the consumer notified for every graph attribute: the members of the root object other
+    /// than the two collections, such as `creator`.
+    ///
+    /// An error returned by the consumer stops the import and is returned unchanged.
+    pub fn set_graph_attribute_consumer(
+        &mut self,
+        consumer: impl FnMut(&str, &Attribute) -> Result<()> + 'static,
+    ) {
+        self.graph_attribute_consumer = Some(Box::new(consumer));
+    }
+
+    /// Sets the consumer notified for every vertex attribute.
+    ///
+    /// The consumer also receives each node identifier under the attribute name `ID`. An error
+    /// returned by the consumer stops the import and is returned unchanged.
+    pub fn set_vertex_attribute_consumer(
+        &mut self,
+        consumer: impl FnMut(&V, &str, &Attribute) -> Result<()> + 'static,
+    ) {
+        self.vertex_attribute_consumer = Some(Box::new(consumer));
+    }
+
+    /// Sets the consumer notified for every edge attribute.
+    ///
+    /// The consumer also receives the `id` of an edge that has one under the attribute name `ID`.
+    /// An error returned by the consumer stops the import and is returned unchanged.
+    pub fn set_edge_attribute_consumer(
+        &mut self,
+        consumer: impl FnMut(&E, &str, &Attribute) -> Result<()> + 'static,
+    ) {
+        self.edge_attribute_consumer = Some(Box::new(consumer));
     }
 
     /// Sets the root-object member containing the vertex array.
@@ -610,16 +725,29 @@ where
     E: Clone,
 {
     fn import_graph<R: Read>(&mut self, graph: &mut G, input: R) -> Result<()> {
-        let vertex_factory = &mut self.vertex_factory;
-        let edge_factory = &mut self.edge_factory;
+        let Self {
+            parser,
+            vertex_factory,
+            edge_factory,
+            graph_attribute_consumer,
+            vertex_attribute_consumer,
+            edge_attribute_consumer,
+        } = self;
         let mut vertices = HashMap::<String, V>::new();
-        self.parser.import_events(input, |event| {
-            match event {
-                ImportEvent::VertexWithAttributes(id, attributes) => {
+        parser.read(input, |item| {
+            match item {
+                Item::Graph(attributes) => {
+                    if let Some(consumer) = graph_attribute_consumer {
+                        for (name, value) in &attributes {
+                            consumer(name, value)?;
+                        }
+                    }
+                }
+                Item::Node(id, attributes) => {
                     if vertices.contains_key(&id) {
                         return Err(IoError::Import(format!("duplicate JSON node id {id:?}")));
                     }
-                    let vertex = if let Some(factory) = vertex_factory.as_mut() {
+                    let vertex = if let Some(factory) = vertex_factory {
                         let vertex = factory(&id, &attributes).map_err(IoError::Callback)?;
                         if !graph.add_vertex(vertex.clone()) {
                             return Err(IoError::Import(format!(
@@ -630,31 +758,39 @@ where
                     } else {
                         graph.add_new_vertex()?
                     };
+                    if let Some(consumer) = vertex_attribute_consumer {
+                        consumer(&vertex, "ID", &Attribute::from(id.as_str()))?;
+                        for (name, value) in &attributes {
+                            consumer(&vertex, name, value)?;
+                        }
+                    }
                     vertices.insert(id, vertex);
                 }
-                ImportEvent::EdgeWithAttributes((source, target, weight), attributes) => {
+                Item::Edge {
+                    id,
+                    edge: (source, target, weight),
+                    attributes,
+                } => {
                     let from = vertices.get(&source).ok_or_else(|| {
                         IoError::Import(format!("JSON source node {source:?} does not exist"))
                     })?;
                     let to = vertices.get(&target).ok_or_else(|| {
                         IoError::Import(format!("JSON target node {target:?} does not exist"))
                     })?;
-                    let edge = if let Some(factory) = edge_factory.as_mut() {
-                        let edge = factory(&attributes);
-                        if !graph.add_edge_with(from, to, edge.clone())? {
-                            return Err(IoError::Import("graph rejected JSON edge".into()));
-                        }
-                        edge
-                    } else {
-                        graph
-                            .add_edge(from, to)?
-                            .ok_or_else(|| IoError::Import("graph rejected JSON edge".into()))?
-                    };
+                    let edge =
+                        callbacks::add_edge(graph, edge_factory, from, to, &attributes, "JSON")?;
                     if graph.graph_type().weighted {
                         graph.set_edge_weight(&edge, weight)?;
                     }
+                    if let Some(consumer) = edge_attribute_consumer {
+                        if let Some(id) = &id {
+                            consumer(&edge, "ID", id)?;
+                        }
+                        for (name, value) in &attributes {
+                            consumer(&edge, name, value)?;
+                        }
+                    }
                 }
-                _ => {}
             }
             Ok(())
         })

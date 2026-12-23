@@ -5,6 +5,67 @@ All notable changes to jgrapht-rs are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Both crates, `jgrapht` and `jgrapht-io`, share one
 version.
 
+## [Unreleased]
+
+Importers and exporters of `jgrapht-io`: files that survive a round trip, one callback API for all
+formats with attributes, and errors that say where they are.
+
+### Added
+
+- `GmlImporter`, `DotImporter`, `JsonImporter`, `GraphMlImporter` and `GexfImporter` now have the
+  same callbacks: `set_vertex_with_attributes_factory`, `set_edge_with_attributes_factory` and the
+  graph, vertex and edge attribute consumers. The new `try_set_vertex_with_attributes_factory` and
+  `try_set_edge_with_attributes_factory` take factories that can fail, which stops the import with
+  `IoError::Callback`.
+- `GmlExporter::with_vertex_id_provider`. Identifiers that are not integers, and duplicates, are an
+  `IoError::Export`.
+- `GmlImporter::set_string_syntax` with `GmlStringSyntax::Entities`, for files that follow the GML
+  specification (`&quot;`, `&amp;`, `&#233;`, `&eacute;`, literal backslashes). The default stays
+  JGraphT's dialect, where entities are plain text.
+- `dot::read_header` reads the direction, strictness and name of a DOT document, to choose the
+  graph type before the import. `dot::quote_id` writes any text as a DOT identifier.
+- `MAX_NESTING_DEPTH` (128), the nesting that the GML, JSON and DOT importers accept.
+
+### Changed
+
+- **GML export** always escapes `"` and `\` in strings, as `\"` and `\\`; before, it did so only with
+  `EscapeStringsAsJava`, as JGraphT does. Output without these characters is unchanged.
+- **DOT export** doubles the backslashes directly before a `"` or at the end of a value. Other
+  backslashes, such as `\n` and `\l`, are written as before. Graph attribute values that are not DOT
+  identifiers are now quoted. `is_valid_id` (and so the exporter) rejects quoted identifiers with an
+  unescaped quote inside or an escaped one at the end.
+- **GML import** decodes all Java string escapes, as JGraphT does, and no longer only `\"`. A file
+  with literal backslashes, including one that 1.1.0 wrote without `EscapeStringsAsJava`, now reads
+  `\n` as a newline; `GmlStringSyntax::Entities` keeps backslashes.
+- **DOT import** halves the backslashes directly before a `"`: `"end\\"` is the value `end\`. The
+  value `a\"b`, which 1.1.0 and JGraphT write as `"a\\"b"`, is an error in that form, as in
+  Graphviz.
+- **GML export** fails with `IoError::Export` instead of writing what no GML reader accepts: edge
+  identifiers that are not integers, infinite or NaN numbers, and attribute names that are not GML
+  keys.
+- Syntax errors of the GML, JSON and DOT importers start with `FORMAT line L, column C:`. They are
+  still `IoError::Import`.
+- GML, JSON and DOT input nested deeper than `MAX_NESTING_DEPTH` is an error.
+- The GEXF importers report the `label` and `type` of edges and the `pid` of nodes, and
+  `GmlImporter` reports the `ID` of vertices that only edges mention, as JGraphT does.
+- GraphML string values keep leading and trailing whitespace, as in JGraphT.
+
+### Fixed
+
+- GML import read non-ASCII text as Latin-1 (`é` became `Ã©`).
+- Deeply nested GML, JSON and DOT input overflowed the stack and aborted the process.
+- GML import rejected numbers with an exponent or a plus sign.
+- GraphML import dropped `&amp;`, `&lt;`, character references and CDATA sections from values.
+- GraphML and GEXF export wrote carriage returns, and GEXF newlines and tabs, in a form that XML
+  readers turn into other whitespace.
+- GraphML and GEXF import accepted documents that end inside an element.
+- DOT import panicked when an assignment had the name of a vertex with edges
+  (`graph { a -- b; a = c }`), and read quoted identifiers such as `"node"` as keywords.
+- GML import panicked in debug builds when a node had the largest `i64` as its identifier and
+  another had none.
+- JSON import took quadratic time in the length of the document.
+- The order of defaulted GraphML attributes was random.
+
 ## [1.1.0] - 2026-12-23
 
 Louvain and Leiden community detection.

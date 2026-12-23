@@ -20,10 +20,14 @@
 
 #![deny(missing_docs)]
 
+use crate::callbacks::{
+    self, EdgeFactory, ElementAttributeConsumer, GraphAttributeConsumer, VertexFactory,
+};
 use crate::exporter::format_f64;
+use crate::xml::{escape_attribute, escape_text};
 use crate::{
-    Attribute, AttributeMap, AttributeType, BaseExporter, EventDrivenImporter, GraphExporter,
-    GraphImporter, ImportEvent, IntegerIdProvider, IoError, Result,
+    Attribute, AttributeMap, AttributeType, BaseExporter, CallbackError, EventDrivenImporter,
+    GraphExporter, GraphImporter, ImportEvent, IntegerIdProvider, IoError, Result,
 };
 use indexmap::IndexMap;
 use jgrapht::{DefaultEdge, Graph, GraphMut};
@@ -94,9 +98,9 @@ fn gexf_type(value: &str) -> AttributeType {
     }
 }
 
-fn parse<R: Read>(input: R) -> Result<Vec<Item>> {
+/// Reads the attributes of the `graph` element, the nodes and the edges.
+fn parse<R: Read>(input: R) -> Result<(AttributeMap, Vec<Item>)> {
     let mut reader = Reader::from_reader(BufReader::new(input));
-    reader.config_mut().trim_text(true);
     let mut buffer = Vec::new();
     let mut items = Vec::new();
     let mut node_definitions = HashMap::new();
@@ -109,12 +113,15 @@ fn parse<R: Read>(input: R) -> Result<Vec<Item>> {
     let mut ignored_depth = 0usize;
     let mut root_seen = false;
     let mut graph_seen = false;
+    let mut graph_attributes = AttributeMap::new();
+    let mut open_elements = 0usize;
     loop {
         match reader
             .read_event_into(&mut buffer)
             .map_err(|error| IoError::Import(format!("GEXF XML error: {error}")))?
         {
             Event::Start(element) => {
+                open_elements += 1;
                 if ignored_depth > 0 {
                     ignored_depth += 1;
                     buffer.clear();
@@ -122,7 +129,13 @@ fn parse<R: Read>(input: R) -> Result<Vec<Item>> {
                 }
                 match element.local_name().as_ref() {
                     b"gexf" => root_seen = true,
-                    b"graph" => graph_seen = true,
+                    b"graph" => {
+                        if !graph_seen {
+                            graph_attributes =
+                                named_attributes(&reader, &element, &GRAPH_ATTRIBUTES)?;
+                        }
+                        graph_seen = true;
+                    }
                     b"nodes" if current_node.is_some() => ignored_depth = 1,
                     b"nodes" => nodes_depth += 1,
                     b"edges" if current_node.is_some() => ignored_depth = 1,
@@ -195,6 +208,7 @@ fn parse<R: Read>(input: R) -> Result<Vec<Item>> {
                 }
             }
             Event::End(element) => {
+                open_elements = open_elements.saturating_sub(1);
                 if ignored_depth > 0 {
                     ignored_depth -= 1;
                     buffer.clear();
@@ -217,6 +231,9 @@ fn parse<R: Read>(input: R) -> Result<Vec<Item>> {
                     _ => {}
                 }
             }
+            Event::Eof if open_elements > 0 => {
+                return Err(IoError::Import("GEXF input ends inside an element".into()));
+            }
             Event::Eof => break,
             Event::DocType(_) => {
                 return Err(IoError::Import(
@@ -230,16 +247,32 @@ fn parse<R: Read>(input: R) -> Result<Vec<Item>> {
     if !root_seen || !graph_seen {
         return Err(IoError::Import("input is not a GEXF graph".into()));
     }
-    Ok(items)
+    Ok((graph_attributes, items))
+}
+
+/// The attributes of the elements themselves that JGraphT reports.
+const GRAPH_ATTRIBUTES: [&str; 5] = ["defaultedgetype", "timeformat", "mode", "start", "end"];
+const NODE_ATTRIBUTES: [&str; 2] = ["label", "pid"];
+const EDGE_ATTRIBUTES: [&str; 2] = ["type", "label"];
+
+fn named_attributes<R: Read>(
+    reader: &Reader<BufReader<R>>,
+    element: &BytesStart<'_>,
+    names: &[&str],
+) -> Result<AttributeMap> {
+    let mut attributes = AttributeMap::new();
+    for name in names {
+        if let Some(value) = attr(reader, element, name.as_bytes())? {
+            attributes.insert((*name).to_owned(), Attribute::from(value));
+        }
+    }
+    Ok(attributes)
 }
 
 fn read_node<R: Read>(reader: &Reader<BufReader<R>>, element: &BytesStart<'_>) -> Result<Node> {
     let id = attr(reader, element, b"id")?
         .ok_or_else(|| IoError::Import("GEXF node is missing id".into()))?;
-    let mut attributes = AttributeMap::new();
-    if let Some(label) = attr(reader, element, b"label")? {
-        attributes.insert("label".into(), Attribute::from(label));
-    }
+    let attributes = named_attributes(reader, element, &NODE_ATTRIBUTES)?;
     Ok(Node { id, attributes })
 }
 
@@ -254,7 +287,7 @@ fn read_edge<R: Read>(reader: &Reader<BufReader<R>>, element: &BytesStart<'_>) -
             .map(|v| v.parse())
             .transpose()
             .map_err(|_| IoError::Import("invalid GEXF edge weight".into()))?,
-        attributes: AttributeMap::new(),
+        attributes: named_attributes(reader, element, &EDGE_ATTRIBUTES)?,
     })
 }
 
@@ -311,20 +344,22 @@ fn add_attvalue<R: Read>(
     Ok(())
 }
 
-type VertexFactory<V> = Box<dyn FnMut(&str) -> std::result::Result<V, crate::CallbackError>>;
-type VertexAttributeConsumer<V> = Box<dyn FnMut(&V, &str, &Attribute) -> Result<()>>;
-type EdgeAttributeConsumer<E> = Box<dyn FnMut(&E, &str, &Attribute) -> Result<()>>;
-
 /// Imports a graph from a GEXF data source.
 ///
 /// The destination graph must support any loops and parallel edges in the
 /// input. GEXF `defaultedgetype` and per-edge `type` values do not change the
 /// destination graph's directionality. Edge weights are applied only when the
 /// destination is weighted. Vertex identifiers are reported under `ID`.
+///
+/// The attributes of a vertex are its declared attributes (`attvalue`) and its
+/// `label` and `pid`; those of an edge are its declared attributes and its
+/// `type` and `label`.
 pub struct GexfImporter<V, E = DefaultEdge> {
     vertex_factory: Option<VertexFactory<V>>,
-    vertex_attribute_consumer: Option<VertexAttributeConsumer<V>>,
-    edge_attribute_consumer: Option<EdgeAttributeConsumer<E>>,
+    edge_factory: Option<EdgeFactory<E>>,
+    graph_attribute_consumer: Option<GraphAttributeConsumer>,
+    vertex_attribute_consumer: Option<ElementAttributeConsumer<V>>,
+    edge_attribute_consumer: Option<ElementAttributeConsumer<E>>,
     schema_validation: bool,
 }
 
@@ -333,6 +368,8 @@ impl<V, E> GexfImporter<V, E> {
     pub fn new() -> Self {
         Self {
             vertex_factory: None,
+            edge_factory: None,
+            graph_attribute_consumer: None,
             vertex_attribute_consumer: None,
             edge_attribute_consumer: None,
             schema_validation: true,
@@ -343,7 +380,7 @@ impl<V, E> GexfImporter<V, E> {
     /// The factory may be called for an endpoint before its node declaration
     /// when edges precede nodes in the document.
     pub fn set_vertex_factory(&mut self, mut factory: impl FnMut(&str) -> V + 'static) {
-        self.vertex_factory = Some(Box::new(move |id| Ok(factory(id))));
+        self.vertex_factory = Some(Box::new(move |id, _| Ok(factory(id))));
     }
 
     /// Like [`set_vertex_factory`](Self::set_vertex_factory) for a factory that can fail, for
@@ -355,9 +392,57 @@ impl<V, E> GexfImporter<V, E> {
     /// Returns an [`IoError`] if reading or writing fails, if the input is malformed, or if a user callback fails.
     pub fn try_set_vertex_factory(
         &mut self,
-        factory: impl FnMut(&str) -> std::result::Result<V, crate::CallbackError> + 'static,
+        mut factory: impl FnMut(&str) -> std::result::Result<V, crate::CallbackError> + 'static,
+    ) {
+        self.vertex_factory = Some(Box::new(move |id, _| factory(id)));
+    }
+    /// Sets a factory which creates vertices from their identifiers and attributes.
+    ///
+    /// The attributes are complete even when edges precede nodes in the document. They are empty
+    /// for a vertex that only edges mention. This replaces any other vertex factory.
+    pub fn set_vertex_with_attributes_factory(
+        &mut self,
+        mut factory: impl FnMut(&str, &AttributeMap) -> V + 'static,
+    ) {
+        self.vertex_factory = Some(Box::new(move |id, attributes| Ok(factory(id, attributes))));
+    }
+    /// Like [`set_vertex_with_attributes_factory`](Self::set_vertex_with_attributes_factory) for a
+    /// factory that can fail, for example because an attribute is missing or invalid. Its error
+    /// stops the import and is returned as [`IoError::Callback`] with the factory's error as the
+    /// source.
+    pub fn try_set_vertex_with_attributes_factory(
+        &mut self,
+        factory: impl FnMut(&str, &AttributeMap) -> Result<V, CallbackError> + 'static,
     ) {
         self.vertex_factory = Some(Box::new(factory));
+    }
+    /// Sets a factory which creates edges from their attributes.
+    ///
+    /// The identifier, the endpoints and the weight of the edge are not in the attribute map.
+    pub fn set_edge_with_attributes_factory(
+        &mut self,
+        mut factory: impl FnMut(&AttributeMap) -> E + 'static,
+    ) {
+        self.edge_factory = Some(Box::new(move |attributes| Ok(factory(attributes))));
+    }
+    /// Like [`set_edge_with_attributes_factory`](Self::set_edge_with_attributes_factory) for a
+    /// factory that can fail. Its error stops the import and is returned as [`IoError::Callback`]
+    /// with the factory's error as the source.
+    pub fn try_set_edge_with_attributes_factory(
+        &mut self,
+        factory: impl FnMut(&AttributeMap) -> Result<E, CallbackError> + 'static,
+    ) {
+        self.edge_factory = Some(Box::new(factory));
+    }
+    /// Sets the consumer notified for every graph attribute: `defaultedgetype`, `timeformat`,
+    /// `mode`, `start` and `end` of the `graph` element.
+    ///
+    /// An error returned by the consumer stops the import and is returned unchanged.
+    pub fn set_graph_attribute_consumer(
+        &mut self,
+        consumer: impl FnMut(&str, &Attribute) -> Result<()> + 'static,
+    ) {
+        self.graph_attribute_consumer = Some(Box::new(consumer));
     }
     /// Sets the consumer notified for every vertex attribute.
     ///
@@ -411,22 +496,39 @@ where
     E: Clone,
 {
     fn import_graph<R: Read>(&mut self, graph: &mut G, input: R) -> Result<()> {
-        let items = parse(input)?;
+        let (graph_attributes, items) = parse(input)?;
+        if let Some(consumer) = self.graph_attribute_consumer.as_mut() {
+            for (name, value) in &graph_attributes {
+                consumer(name, value)?;
+            }
+        }
         let mut vertices = HashMap::new();
-        let mut declared = std::collections::HashSet::new();
-        for item in items {
+        // Edges may precede the nodes, and creating a vertex can need its attributes.
+        let mut declared = HashMap::new();
+        for item in &items {
+            if let Item::Node(node) = item
+                && declared
+                    .insert(node.id.as_str(), &node.attributes)
+                    .is_some()
+            {
+                return Err(IoError::Import(format!(
+                    "duplicate GEXF node id {:?}",
+                    node.id
+                )));
+            }
+        }
+        for item in &items {
             match item {
                 Item::Node(node) => {
-                    if !declared.insert(node.id.clone()) {
-                        return Err(IoError::Import(format!(
-                            "duplicate GEXF node id {:?}",
-                            node.id
-                        )));
-                    }
-                    let vertex =
-                        map_vertex(graph, &mut vertices, &node.id, self.vertex_factory.as_mut())?;
+                    let vertex = map_vertex(
+                        graph,
+                        &mut vertices,
+                        &declared,
+                        &node.id,
+                        &mut self.vertex_factory,
+                    )?;
                     if let Some(consumer) = self.vertex_attribute_consumer.as_mut() {
-                        consumer(&vertex, "ID", &Attribute::from(node.id))?;
+                        consumer(&vertex, "ID", &Attribute::from(node.id.as_str()))?;
                         for (name, value) in &node.attributes {
                             consumer(&vertex, name, value)?;
                         }
@@ -436,29 +538,36 @@ where
                     let source = map_vertex(
                         graph,
                         &mut vertices,
+                        &declared,
                         &edge.source,
-                        self.vertex_factory.as_mut(),
+                        &mut self.vertex_factory,
                     )?;
                     let target = map_vertex(
                         graph,
                         &mut vertices,
+                        &declared,
                         &edge.target,
-                        self.vertex_factory.as_mut(),
+                        &mut self.vertex_factory,
                     )?;
-                    let inserted = graph
-                        .add_edge(&source, &target)?
-                        .ok_or_else(|| IoError::Import("graph rejected GEXF edge".into()))?;
+                    let inserted = callbacks::add_edge(
+                        graph,
+                        &mut self.edge_factory,
+                        &source,
+                        &target,
+                        &edge.attributes,
+                        "GEXF",
+                    )?;
                     if graph.graph_type().weighted
                         && let Some(weight) = edge.weight
                     {
                         graph.set_edge_weight(&inserted, weight)?;
                     }
                     if let Some(consumer) = self.edge_attribute_consumer.as_mut() {
-                        if let Some(id) = edge.id {
-                            consumer(&inserted, "ID", &Attribute::from(id))?;
+                        if let Some(id) = &edge.id {
+                            consumer(&inserted, "ID", &Attribute::from(id.as_str()))?;
                         }
-                        consumer(&inserted, "source", &Attribute::from(edge.source))?;
-                        consumer(&inserted, "target", &Attribute::from(edge.target))?;
+                        consumer(&inserted, "source", &Attribute::from(edge.source.as_str()))?;
+                        consumer(&inserted, "target", &Attribute::from(edge.target.as_str()))?;
                         for (name, value) in &edge.attributes {
                             consumer(&inserted, name, value)?;
                         }
@@ -473,8 +582,9 @@ where
 fn map_vertex<V, E, G>(
     graph: &mut G,
     vertices: &mut HashMap<String, V>,
+    declared: &HashMap<&str, &AttributeMap>,
     id: &str,
-    factory: Option<&mut VertexFactory<V>>,
+    factory: &mut Option<VertexFactory<V>>,
 ) -> Result<V>
 where
     G: GraphMut<Vertex = V, Edge = E>,
@@ -484,7 +594,9 @@ where
         return Ok(vertex.clone());
     }
     let vertex = if let Some(factory) = factory {
-        factory(id).map_err(IoError::Callback)?
+        let undeclared = AttributeMap::new();
+        let attributes = declared.get(id).copied().unwrap_or(&undeclared);
+        factory(id, attributes).map_err(IoError::Callback)?
     } else {
         graph.new_vertex()?
     };
@@ -495,14 +607,6 @@ where
     }
     vertices.insert(id.to_owned(), vertex.clone());
     Ok(vertex)
-}
-
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// An event-driven GEXF edge: `(source_id, target_id, weight)`.
@@ -549,7 +653,7 @@ impl EventDrivenImporter for GexfEventDrivenImporter {
         F: FnMut(ImportEvent<Self::Vertex, Self::Edge>) -> Result<()>,
     {
         emit(ImportEvent::Start)?;
-        for item in parse(input)? {
+        for item in parse(input)?.1 {
             match item {
                 Item::Node(node) => {
                     emit(ImportEvent::Vertex(node.id.clone()))?;
@@ -846,13 +950,17 @@ where
         if self.parameter(GexfParameter::ExportMeta) {
             writeln!(output, "  <meta>")?;
             if let Some(value) = &self.creator {
-                writeln!(output, "    <creator>{}</creator>", escape(value))?;
+                writeln!(output, "    <creator>{}</creator>", escape_text(value))?;
             }
             if let Some(value) = &self.description {
-                writeln!(output, "    <description>{}</description>", escape(value))?;
+                writeln!(
+                    output,
+                    "    <description>{}</description>",
+                    escape_text(value)
+                )?;
             }
             if let Some(value) = &self.keywords {
-                writeln!(output, "    <keywords>{}</keywords>", escape(value))?;
+                writeln!(output, "    <keywords>{}</keywords>", escape_text(value))?;
             }
             writeln!(output, "  </meta>")?;
         }
@@ -877,7 +985,11 @@ where
             write_gexf_component(
                 &mut output,
                 "node",
-                &format!("id=\"{}\" label=\"{}\"", escape(&id), escape(&id)),
+                &format!(
+                    "id=\"{}\" label=\"{}\"",
+                    escape_attribute(&id),
+                    escape_attribute(&id)
+                ),
                 &attributes,
                 &self.node_attributes,
             )?;
@@ -889,16 +1001,16 @@ where
             write!(
                 output,
                 "      <edge id=\"{}\" source=\"{}\" target=\"{}\"",
-                escape(
+                escape_attribute(
                     &self.base.edge_id(edge).ok_or_else(|| IoError::Export(
                         "GEXF edge id provider is missing".into()
                     ))?
                 ),
-                escape(
+                escape_attribute(
                     ids.get(source)
                         .ok_or_else(crate::exporter::missing_endpoint)?
                 ),
-                escape(
+                escape_attribute(
                     ids.get(target)
                         .ok_or_else(crate::exporter::missing_endpoint)?
                 )
@@ -925,7 +1037,7 @@ where
             if self.parameter(GexfParameter::ExportEdgeLabels)
                 && let Some(label) = attributes.get("label")
             {
-                write!(output, " label=\"{}\"", escape(label.value()))?;
+                write!(output, " label=\"{}\"", escape_attribute(label.value()))?;
             }
             if self.edge_attributes.iter().any(|(name, details)| {
                 attributes
@@ -959,7 +1071,7 @@ fn write_attribute_declarations<W: Write>(
                 output,
                 "      <attribute id=\"{}\" title=\"{}\" type=\"{}\"/>",
                 details.id,
-                escape(name),
+                escape_attribute(name),
                 details.kind.as_str()
             )?;
         } else {
@@ -967,14 +1079,14 @@ fn write_attribute_declarations<W: Write>(
                 output,
                 "      <attribute id=\"{}\" title=\"{}\" type=\"{}\">",
                 details.id,
-                escape(name),
+                escape_attribute(name),
                 details.kind.as_str()
             )?;
             if let Some(value) = &details.default {
-                writeln!(output, "        <default>{}</default>", escape(value))?;
+                writeln!(output, "        <default>{}</default>", escape_text(value))?;
             }
             if let Some(value) = &details.options {
-                writeln!(output, "        <options>{}</options>", escape(value))?;
+                writeln!(output, "        <options>{}</options>", escape_text(value))?;
             }
             writeln!(output, "      </attribute>")?;
         }
@@ -998,7 +1110,7 @@ fn write_attvalues<W: Write>(
                 output,
                 "{indent}  <attvalue for=\"{}\" value=\"{}\"/>",
                 details.id,
-                escape(value.value())
+                escape_attribute(value.value())
             )?;
         }
     }

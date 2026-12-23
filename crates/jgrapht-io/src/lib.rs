@@ -110,7 +110,14 @@
 //! }
 //! ```
 //!
-//! A malformed document is an [`IoError::Import`] and never a panic. An importer adds elements as
+//! The importers of formats with attributes ([`gml`], [`dot`], [`json`], [`graphml`], [`gexf`]) share
+//! one set of callbacks: factories that build a vertex or an edge from its attributes, fallible
+//! `try_set_` variants of them that can reject an attribute, and consumers that receive the
+//! attributes of the graph, the vertices and the edges.
+//!
+//! A malformed document is an [`IoError::Import`] and never a panic. The messages of the GML, DOT and
+//! JSON importers start with the line and column of the syntax error, and these importers reject
+//! input nested deeper than [`MAX_NESTING_DEPTH`]. An importer adds elements as
 //! it reads, so after an error the graph can hold the part read so far; import into a fresh graph
 //! if you need all-or-nothing behaviour.
 //!
@@ -161,6 +168,7 @@
 #![forbid(unsafe_code)]
 
 mod attribute;
+mod callbacks;
 pub mod csv;
 pub mod dimacs;
 pub mod dot;
@@ -174,11 +182,14 @@ pub mod graphml;
 pub mod json;
 pub mod lemon;
 pub mod matrix;
+mod parsing;
 mod traits;
 pub mod tsplib;
+mod xml;
 
 pub use attribute::{Attribute, AttributeMap, AttributeType, DefaultAttribute};
 pub use error::{CallbackError, IoError, Result};
 pub use event::ImportEvent;
 pub use exporter::{BaseExporter, IntegerIdProvider};
+pub use parsing::MAX_NESTING_DEPTH;
 pub use traits::{EventDrivenImporter, GraphExporter, GraphImporter};

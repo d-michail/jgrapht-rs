@@ -20,14 +20,19 @@
 
 #![deny(missing_docs)]
 
+use crate::callbacks::{
+    self, EdgeFactory, ElementAttributeConsumer, GraphAttributeConsumer, VertexFactory,
+};
 use crate::exporter::format_f64;
+use crate::xml::{escape_attribute, escape_text};
 use crate::{
-    Attribute, AttributeMap, AttributeType, BaseExporter, EventDrivenImporter, GraphExporter,
-    GraphImporter, ImportEvent, IntegerIdProvider, IoError, Result,
+    Attribute, AttributeMap, AttributeType, BaseExporter, CallbackError, EventDrivenImporter,
+    GraphExporter, GraphImporter, ImportEvent, IntegerIdProvider, IoError, Result,
 };
 use indexmap::IndexMap;
 use jgrapht::{DefaultEdge, Graph, GraphMut};
 use quick_xml::Reader;
+use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::{BytesStart, Event};
 use std::borrow::Borrow;
 use std::collections::HashMap;
@@ -40,6 +45,20 @@ struct Key {
     name: String,
     kind: AttributeType,
     default: Option<String>,
+}
+
+impl Key {
+    /// The value written as `text`: whitespace counts only in strings.
+    fn kind_value(&self, text: &str) -> String {
+        match self.kind {
+            AttributeType::String | AttributeType::Unknown => text.to_owned(),
+            _ => text.trim().to_owned(),
+        }
+    }
+}
+
+fn invalid_text(error: impl std::fmt::Display) -> IoError {
+    IoError::Import(format!("invalid GraphML text: {error}"))
 }
 
 fn xml_attr(
@@ -123,9 +142,8 @@ fn element_attributes(
 
 fn parse<R: Read>(input: R) -> Result<ParsedDocument> {
     let mut reader = Reader::from_reader(BufReader::new(input));
-    reader.config_mut().trim_text(true);
     let mut buffer = Vec::new();
-    let mut keys = HashMap::<String, Key>::new();
+    let mut keys = IndexMap::<String, Key>::new();
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     let mut node_stack = Vec::<ParsedNode>::new();
@@ -137,67 +155,73 @@ fn parse<R: Read>(input: R) -> Result<ParsedDocument> {
     let mut data_key: Option<String> = None;
     let mut text = String::new();
     let mut in_default = false;
+    let mut open_elements = 0usize;
     loop {
         match reader
             .read_event_into(&mut buffer)
             .map_err(|error| IoError::Import(format!("GraphML XML error: {error}")))?
         {
-            Event::Start(element) => match element.local_name().as_ref() {
-                b"graphml" => root_seen = true,
-                b"graph" => graph_seen = true,
-                b"key" => {
-                    let id = xml_attr(&reader, &element, b"id")?
-                        .ok_or_else(|| IoError::Import("GraphML key is missing id".into()))?;
-                    let target =
-                        xml_attr(&reader, &element, b"for")?.unwrap_or_else(|| "all".into());
-                    let name =
-                        xml_attr(&reader, &element, b"attr.name")?.unwrap_or_else(|| id.clone());
-                    let kind = graphml_type(
-                        xml_attr(&reader, &element, b"attr.type")?
-                            .as_deref()
-                            .unwrap_or("string"),
-                    );
-                    keys.insert(
-                        id.clone(),
-                        Key {
-                            target,
-                            name,
-                            kind,
-                            default: None,
-                        },
-                    );
-                    key_id = Some(id);
+            Event::Start(element) => {
+                open_elements += 1;
+                match element.local_name().as_ref() {
+                    b"graphml" => root_seen = true,
+                    b"graph" => graph_seen = true,
+                    b"key" => {
+                        let id = xml_attr(&reader, &element, b"id")?
+                            .ok_or_else(|| IoError::Import("GraphML key is missing id".into()))?;
+                        let target =
+                            xml_attr(&reader, &element, b"for")?.unwrap_or_else(|| "all".into());
+                        let name = xml_attr(&reader, &element, b"attr.name")?
+                            .unwrap_or_else(|| id.clone());
+                        let kind = graphml_type(
+                            xml_attr(&reader, &element, b"attr.type")?
+                                .as_deref()
+                                .unwrap_or("string"),
+                        );
+                        keys.insert(
+                            id.clone(),
+                            Key {
+                                target,
+                                name,
+                                kind,
+                                default: None,
+                            },
+                        );
+                        key_id = Some(id);
+                    }
+                    b"default" => {
+                        in_default = true;
+                        text.clear();
+                    }
+                    b"node" => node_stack.push(ParsedNode {
+                        id: xml_attr(&reader, &element, b"id")?
+                            .ok_or_else(|| IoError::Import("GraphML node is missing id".into()))?,
+                        attributes: element_attributes(&reader, &element, &[b"id"])?,
+                    }),
+                    b"edge" => edge_stack.push(ParsedEdge {
+                        id: xml_attr(&reader, &element, b"id")?,
+                        source: xml_attr(&reader, &element, b"source")?.ok_or_else(|| {
+                            IoError::Import("GraphML edge is missing source".into())
+                        })?,
+                        target: xml_attr(&reader, &element, b"target")?.ok_or_else(|| {
+                            IoError::Import("GraphML edge is missing target".into())
+                        })?,
+                        attributes: element_attributes(
+                            &reader,
+                            &element,
+                            &[b"id", b"source", b"target"],
+                        )?,
+                    }),
+                    b"hyperedge" | b"port" => {
+                        return Err(IoError::Import("unsupported GraphML element".into()));
+                    }
+                    b"data" => {
+                        data_key = xml_attr(&reader, &element, b"key")?;
+                        text.clear();
+                    }
+                    _ => {}
                 }
-                b"default" => {
-                    in_default = true;
-                    text.clear();
-                }
-                b"node" => node_stack.push(ParsedNode {
-                    id: xml_attr(&reader, &element, b"id")?
-                        .ok_or_else(|| IoError::Import("GraphML node is missing id".into()))?,
-                    attributes: element_attributes(&reader, &element, &[b"id"])?,
-                }),
-                b"edge" => edge_stack.push(ParsedEdge {
-                    id: xml_attr(&reader, &element, b"id")?,
-                    source: xml_attr(&reader, &element, b"source")?
-                        .ok_or_else(|| IoError::Import("GraphML edge is missing source".into()))?,
-                    target: xml_attr(&reader, &element, b"target")?
-                        .ok_or_else(|| IoError::Import("GraphML edge is missing target".into()))?,
-                    attributes: element_attributes(
-                        &reader,
-                        &element,
-                        &[b"id", b"source", b"target"],
-                    )?,
-                }),
-                b"hyperedge" | b"port" => {
-                    return Err(IoError::Import("unsupported GraphML element".into()));
-                }
-                b"data" => {
-                    data_key = xml_attr(&reader, &element, b"key")?;
-                    text.clear();
-                }
-                _ => {}
-            },
+            }
             Event::Empty(element) => match element.local_name().as_ref() {
                 b"graphml" => root_seen = true,
                 b"graph" => graph_seen = true,
@@ -247,51 +271,74 @@ fn parse<R: Read>(input: R) -> Result<ParsedDocument> {
             },
             Event::Text(value) => {
                 if in_default || data_key.is_some() {
-                    text.push_str(&value.decode().map_err(|error| {
-                        IoError::Import(format!("invalid GraphML text: {error}"))
-                    })?);
+                    text.push_str(&value.xml10_content().map_err(invalid_text)?);
                 }
             }
-            Event::End(element) => match element.local_name().as_ref() {
-                b"default" => {
-                    if let Some(id) = &key_id
-                        && let Some(key) = keys.get_mut(id)
-                    {
-                        key.default = Some(text.clone());
-                    }
-                    in_default = false;
+            Event::CData(value) => {
+                if in_default || data_key.is_some() {
+                    text.push_str(&value.xml10_content().map_err(invalid_text)?);
                 }
-                b"key" => key_id = None,
-                b"data" => {
-                    if let Some(id) = data_key.take() {
-                        let key = keys.get(&id).cloned().unwrap_or(Key {
-                            target: "all".into(),
-                            name: id,
-                            kind: AttributeType::String,
-                            default: None,
-                        });
-                        let attribute = Attribute::new(text.clone(), key.kind);
-                        if let Some(edge) = edge_stack.last_mut() {
-                            edge.attributes.insert(key.name, attribute);
-                        } else if let Some(node) = node_stack.last_mut() {
-                            node.attributes.insert(key.name, attribute);
-                        } else {
-                            graph_attributes.insert(key.name, attribute);
+            }
+            Event::GeneralRef(reference) => {
+                if in_default || data_key.is_some() {
+                    if let Some(character) = reference.resolve_char_ref().map_err(invalid_text)? {
+                        text.push(character);
+                    } else {
+                        let name = reference.decode().map_err(invalid_text)?;
+                        text.push_str(resolve_predefined_entity(&name).ok_or_else(|| {
+                            IoError::Import(format!("unknown GraphML entity {name:?}"))
+                        })?);
+                    }
+                }
+            }
+            Event::End(element) => {
+                open_elements = open_elements.saturating_sub(1);
+                match element.local_name().as_ref() {
+                    b"default" => {
+                        if let Some(id) = &key_id
+                            && let Some(key) = keys.get_mut(id)
+                        {
+                            key.default = Some(key.kind_value(&text));
+                        }
+                        in_default = false;
+                    }
+                    b"key" => key_id = None,
+                    b"data" => {
+                        if let Some(id) = data_key.take() {
+                            let key = keys.get(&id).cloned().unwrap_or(Key {
+                                target: "all".into(),
+                                name: id,
+                                kind: AttributeType::String,
+                                default: None,
+                            });
+                            let attribute = Attribute::new(key.kind_value(&text), key.kind);
+                            if let Some(edge) = edge_stack.last_mut() {
+                                edge.attributes.insert(key.name, attribute);
+                            } else if let Some(node) = node_stack.last_mut() {
+                                node.attributes.insert(key.name, attribute);
+                            } else {
+                                graph_attributes.insert(key.name, attribute);
+                            }
                         }
                     }
-                }
-                b"node" => {
-                    if let Some(value) = node_stack.pop() {
-                        nodes.push(value);
+                    b"node" => {
+                        if let Some(value) = node_stack.pop() {
+                            nodes.push(value);
+                        }
                     }
-                }
-                b"edge" => {
-                    if let Some(value) = edge_stack.pop() {
-                        edges.push(value);
+                    b"edge" => {
+                        if let Some(value) = edge_stack.pop() {
+                            edges.push(value);
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
+            Event::Eof if open_elements > 0 => {
+                return Err(IoError::Import(
+                    "GraphML input ends inside an element".into(),
+                ));
+            }
             Event::Eof => break,
             Event::DocType(_) => {
                 return Err(IoError::Import(
@@ -336,13 +383,6 @@ fn parse<R: Read>(input: R) -> Result<ParsedDocument> {
     })
 }
 
-type VertexFactory<V> =
-    Box<dyn FnMut(&str, &AttributeMap) -> std::result::Result<V, crate::CallbackError>>;
-type EdgeFactory<E> = Box<dyn FnMut(&AttributeMap) -> E>;
-type GraphAttributeConsumer = Box<dyn FnMut(&str, &Attribute) -> Result<()>>;
-type VertexAttributeConsumer<V> = Box<dyn FnMut(&V, &str, &Attribute) -> Result<()>>;
-type EdgeAttributeConsumer<E> = Box<dyn FnMut(&E, &str, &Attribute) -> Result<()>>;
-
 /// Imports a graph from a GraphML data source.
 ///
 /// The destination graph must support the features present in the input, such
@@ -360,8 +400,8 @@ pub struct GraphMlImporter<V, E = DefaultEdge> {
     edge_weight_attribute: String,
     schema_validation: bool,
     graph_attribute_consumer: Option<GraphAttributeConsumer>,
-    vertex_attribute_consumer: Option<VertexAttributeConsumer<V>>,
-    edge_attribute_consumer: Option<EdgeAttributeConsumer<E>>,
+    vertex_attribute_consumer: Option<ElementAttributeConsumer<V>>,
+    edge_attribute_consumer: Option<ElementAttributeConsumer<E>>,
 }
 
 impl<V, E> GraphMlImporter<V, E> {
@@ -409,6 +449,16 @@ impl<V, E> GraphMlImporter<V, E> {
     ) {
         self.vertex_factory = Some(Box::new(move |id, attributes| Ok(factory(id, attributes))));
     }
+    /// Like [`set_vertex_with_attributes_factory`](Self::set_vertex_with_attributes_factory) for a
+    /// factory that can fail, for example because an attribute is missing or invalid. Its error
+    /// stops the import and is returned as [`IoError::Callback`] with the factory's error as the
+    /// source.
+    pub fn try_set_vertex_with_attributes_factory(
+        &mut self,
+        factory: impl FnMut(&str, &AttributeMap) -> Result<V, CallbackError> + 'static,
+    ) {
+        self.vertex_factory = Some(Box::new(factory));
+    }
     /// Sets the name of the GraphML `key` whose values are read as edge weights.
     pub fn set_edge_weight_attribute_name(&mut self, name: impl Into<String>) {
         self.edge_weight_attribute = name.into();
@@ -419,7 +469,16 @@ impl<V, E> GraphMlImporter<V, E> {
     /// graph's edge supplier.
     pub fn set_edge_with_attributes_factory(
         &mut self,
-        factory: impl FnMut(&AttributeMap) -> E + 'static,
+        mut factory: impl FnMut(&AttributeMap) -> E + 'static,
+    ) {
+        self.edge_factory = Some(Box::new(move |attributes| Ok(factory(attributes))));
+    }
+    /// Like [`set_edge_with_attributes_factory`](Self::set_edge_with_attributes_factory) for a
+    /// factory that can fail. Its error stops the import and is returned as [`IoError::Callback`]
+    /// with the factory's error as the source.
+    pub fn try_set_edge_with_attributes_factory(
+        &mut self,
+        factory: impl FnMut(&AttributeMap) -> Result<E, CallbackError> + 'static,
     ) {
         self.edge_factory = Some(Box::new(factory));
     }
@@ -541,15 +600,14 @@ where
                 }
             }
             let (from, to) = (&vertices[&edge.source], &vertices[&edge.target]);
-            let inserted = if let Some(factory) = self.edge_factory.as_mut() {
-                let value = factory(&edge.attributes);
-                graph
-                    .add_edge_with(from, to, value.clone())?
-                    .then_some(value)
-            } else {
-                graph.add_edge(from, to)?
-            }
-            .ok_or_else(|| IoError::Import("graph rejected GraphML edge".into()))?;
+            let inserted = callbacks::add_edge(
+                graph,
+                &mut self.edge_factory,
+                from,
+                to,
+                &edge.attributes,
+                "GraphML",
+            )?;
             if graph.graph_type().weighted
                 && let Some(weight) = edge.attributes.get(&self.edge_weight_attribute)
             {
@@ -557,6 +615,7 @@ where
                     &inserted,
                     weight
                         .value()
+                        .trim()
                         .parse()
                         .map_err(|_| IoError::Import("invalid GraphML edge weight".into()))?,
                 )?;
@@ -572,14 +631,6 @@ where
         }
         Ok(())
     }
-}
-
-fn escape_xml(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// Exports a graph in GraphML format.
@@ -885,8 +936,8 @@ where
             writeln!(
                 output,
                 "    <data key=\"{}\">{}</data>",
-                escape_xml(&key),
-                escape_xml(&value)
+                escape_attribute(&key),
+                escape_text(&value)
             )?;
         }
         let mut ids = IndexMap::new();
@@ -913,7 +964,7 @@ where
             write_component(
                 &mut output,
                 "node",
-                &format!("id=\"{}\"", escape_xml(&id)),
+                &format!("id=\"{}\"", escape_attribute(&id)),
                 &data,
             )?;
         }
@@ -945,18 +996,18 @@ where
             let edge_id = self
                 .base
                 .edge_id(edge)
-                .map(|id| format!("id=\"{}\" ", escape_xml(&id)))
+                .map(|id| format!("id=\"{}\" ", escape_attribute(&id)))
                 .unwrap_or_default();
             write_component(
                 &mut output,
                 "edge",
                 &format!(
                     "{edge_id}source=\"{}\" target=\"{}\"",
-                    escape_xml(
+                    escape_attribute(
                         ids.get(source)
                             .ok_or_else(crate::exporter::missing_endpoint)?
                     ),
-                    escape_xml(
+                    escape_attribute(
                         ids.get(target)
                             .ok_or_else(crate::exporter::missing_endpoint)?
                     )
@@ -979,16 +1030,16 @@ fn write_key<W: Write>(
 ) -> Result<()> {
     let attrs = format!(
         "id=\"{}\" for=\"{}\" attr.name=\"{}\" attr.type=\"{}\"",
-        escape_xml(id),
+        escape_attribute(id),
         category,
-        escape_xml(name),
+        escape_attribute(name),
         kind
     );
     if let Some(default) = default {
         writeln!(
             output,
             "  <key {attrs}><default>{}</default></key>",
-            escape_xml(default)
+            escape_text(default)
         )?;
     } else {
         writeln!(output, "  <key {attrs}/>")?;
@@ -1028,8 +1079,8 @@ fn write_component<W: Write>(
             writeln!(
                 output,
                 "      <data key=\"{}\">{}</data>",
-                escape_xml(key),
-                escape_xml(value)
+                escape_attribute(key),
+                escape_text(value)
             )?;
         }
         writeln!(output, "    </{element}>")?;
@@ -1106,7 +1157,7 @@ impl EventDrivenImporter for GraphMlEventDrivenImporter {
             let weight = edge
                 .attributes
                 .get(&self.edge_weight_attribute)
-                .and_then(|a| a.value().parse().ok());
+                .and_then(|a| a.value().trim().parse().ok());
             let value = (edge.source, edge.target, weight);
             emit(ImportEvent::Edge(value.clone()))?;
             if let Some(id) = edge.id {
@@ -1182,7 +1233,7 @@ impl EventDrivenImporter for SimpleGraphMlEdgeListImporter {
             let weight = edge
                 .attributes
                 .get(&self.edge_weight_attribute)
-                .and_then(|a| a.value().parse().ok());
+                .and_then(|a| a.value().trim().parse().ok());
             emit(ImportEvent::Edge((source, target, weight)))?;
         }
         emit(ImportEvent::End)
