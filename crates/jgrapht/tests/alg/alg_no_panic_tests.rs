@@ -240,3 +240,61 @@ fn overlapping_clustering_and_egonets_do_not_panic() {
         check(g, directed)
     });
 }
+
+/// Louvain and Leiden (modularity and CPM) on random undirected pseudographs with zero, negative,
+/// NaN and infinite weights: a valid partition, or `InvalidWeight` exactly when a weight is
+/// negative, NaN or infinite.
+#[test]
+fn louvain_and_leiden_do_not_panic() {
+    use jgrapht::alg::clustering::{LeidenClustering, LouvainClustering, Quality};
+    use jgrapht::alg::interfaces::ClusteringAlgorithm;
+    use std::collections::HashSet;
+
+    const MIXED: [f64; 8] = [0.0, 1.0, 2.5, 7.0, -1.0, f64::NAN, f64::INFINITY, 1e300];
+
+    fn check(g: &UGraph<usize>, result: Result<jgrapht::alg::interfaces::Clustering<usize>>) {
+        let bad = g.edges().any(|e| {
+            let w = g.weight_of(e);
+            w.is_nan() || w < 0.0 || w.is_infinite()
+        });
+        match result {
+            Ok(c) => {
+                assert!(!bad);
+                let mut seen = HashSet::new();
+                for cluster in c.clusters() {
+                    assert!(!cluster.is_empty());
+                    for &v in cluster {
+                        assert!(seen.insert(v));
+                    }
+                }
+                assert_eq!(seen.len(), g.vertex_count());
+            }
+            Err(e) => {
+                assert!(bad);
+                assert!(matches!(e, GraphError::InvalidWeight(_)), "{e:?}");
+            }
+        }
+    }
+
+    for weights in [&VALID[..], &MIXED[..]] {
+        sweep("louvain and leiden", undirected, weights, |g| {
+            for (i, resolution) in [1.0, 0.1, 5.0].into_iter().enumerate() {
+                let rng = || StdRng::seed_from_u64(i as u64);
+                check(
+                    g,
+                    LouvainClustering::new(g, resolution, rng())
+                        .unwrap()
+                        .clustering(),
+                );
+                for quality in [Quality::Modularity, Quality::Cpm] {
+                    check(
+                        g,
+                        LeidenClustering::new(g, resolution, quality, rng())
+                            .unwrap()
+                            .clustering(),
+                    );
+                }
+            }
+        });
+    }
+}

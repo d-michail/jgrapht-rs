@@ -22,6 +22,7 @@ use crate::common::construct_graph;
 use jgrapht::alg::clustering::*;
 use jgrapht::alg::interfaces::{Clustering, ClusteringAlgorithm};
 use jgrapht::*;
+use rand::Rng;
 use rand::{SeedableRng, rngs::StdRng};
 use std::collections::{HashMap, HashSet};
 
@@ -710,5 +711,644 @@ mod overlapping_clustering_test {
         }
         let groups = OverlappingClustering::new(&d).friendship_groups().unwrap();
         assert_eq!(set_of_sets(&groups), expected(&[&[0, 1, 2], &[1, 2]]));
+    }
+}
+
+// LouvainClusteringTest, LeidenClusteringTest and MultilevelCommunityClusteringTest
+// (jgrapht/jgrapht#1437). Seeded runs use `StdRng`, so they check properties, not the clusters
+// of Java's random stream.
+mod multilevel_community_tests {
+    use super::*;
+    use jgrapht::ParameterRequirement;
+    use jgrapht::alg::connectivity::connected_components;
+    use jgrapht::generate::named::{self, build};
+    use jgrapht::generate::{GnpRandomGraphGenerator, GraphGenerator};
+    use std::hash::Hash;
+
+    const SEEDS: [u64; 10] = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89];
+
+    #[derive(Clone, Copy, Debug)]
+    enum Algo {
+        Louvain,
+        Leiden(Quality),
+    }
+
+    const LOUVAIN: Algo = Algo::Louvain;
+    const LEIDEN: Algo = Algo::Leiden(Quality::Modularity);
+
+    impl Algo {
+        fn run<G: UndirectedGraph>(
+            self,
+            g: &G,
+            resolution: f64,
+            seed: u64,
+        ) -> Result<Clustering<G::Vertex>> {
+            let rng = StdRng::seed_from_u64(seed);
+            match self {
+                Algo::Louvain => LouvainClustering::new(g, resolution, rng)?.clustering(),
+                Algo::Leiden(q) => LeidenClustering::new(g, resolution, q, rng)?.clustering(),
+            }
+        }
+
+        fn ok<G: UndirectedGraph>(
+            self,
+            g: &G,
+            resolution: f64,
+            seed: u64,
+        ) -> Clustering<G::Vertex> {
+            self.run(g, resolution, seed).unwrap()
+        }
+    }
+
+    /// A pseudograph on the vertices `0..n`, every edge of weight one.
+    fn graph(n: i32, edges: &[(i32, i32)]) -> UGraph<i32> {
+        let mut g = UGraph::<i32>::pseudo();
+        g.add_vertices(0..n);
+        for (a, b) in edges {
+            g.add_edge(a, b).unwrap();
+        }
+        g
+    }
+
+    /// A weighted pseudograph on the vertices `0..n`.
+    fn weighted(n: i32, edges: &[(i32, i32, f64)]) -> UGraph<i32> {
+        let mut g = UGraph::<i32>::pseudo().weighted();
+        g.add_vertices(0..n);
+        for &(a, b, w) in edges {
+            let e = g.add_edge(&a, &b).unwrap().unwrap();
+            g.set_edge_weight(&e, w).unwrap();
+        }
+        g
+    }
+
+    fn clique(first: i32, size: i32) -> Vec<(i32, i32)> {
+        let mut edges = Vec::new();
+        for i in 0..size {
+            for j in i + 1..size {
+                edges.push((first + i, first + j));
+            }
+        }
+        edges
+    }
+
+    fn two_triangles() -> UGraph<i32> {
+        graph(6, &[(0, 1), (1, 2), (0, 2), (3, 4), (4, 5), (3, 5), (2, 3)])
+    }
+
+    fn two_cliques() -> UGraph<i32> {
+        let mut edges = clique(0, 4);
+        edges.extend(clique(4, 4));
+        edges.push((3, 4));
+        graph(8, &edges)
+    }
+
+    fn ring_of_cliques(cliques: i32, size: i32) -> UGraph<i32> {
+        let mut edges = Vec::new();
+        for c in 0..cliques {
+            edges.extend(clique(c * size, size));
+            edges.push((c * size + size - 1, ((c + 1) % cliques) * size));
+        }
+        graph(cliques * size, &edges)
+    }
+
+    fn karate_club() -> UGraph<usize> {
+        build(named::zachary_karate_club())
+    }
+
+    fn cluster_sets<V: Clone + Eq + Hash>(c: &Clustering<V>) -> HashSet<Vec<usize>>
+    where
+        V: Into<i64>,
+    {
+        c.clusters()
+            .iter()
+            .map(|s| {
+                let mut v: Vec<usize> = s
+                    .iter()
+                    .map(|x| Into::<i64>::into(x.clone()) as usize)
+                    .collect();
+                v.sort();
+                v
+            })
+            .collect()
+    }
+
+    fn expected(groups: &[&[usize]]) -> HashSet<Vec<usize>> {
+        groups.iter().map(|g| g.to_vec()).collect()
+    }
+
+    fn modularity<G: UndirectedGraph + IncidenceGraph>(g: &G, c: &Clustering<G::Vertex>) -> f64 {
+        let sets: Vec<HashSet<G::Vertex>> = c
+            .clusters()
+            .iter()
+            .map(|s| s.iter().cloned().collect())
+            .collect();
+        UndirectedModularityMeasurer::new(g)
+            .unwrap()
+            .modularity(&sets)
+            .unwrap()
+    }
+
+    fn assert_partition<G: Graph>(g: &G, c: &Clustering<G::Vertex>) {
+        let mut seen = HashSet::new();
+        for cluster in c.clusters() {
+            assert!(!cluster.is_empty(), "empty cluster");
+            for v in cluster {
+                assert!(seen.insert(v.clone()), "vertex in more than one cluster");
+            }
+        }
+        assert!(seen == g.vertices_cloned().collect::<HashSet<_>>());
+    }
+
+    fn assert_connected_clusters<G: IncidenceGraph>(g: &G, c: &Clustering<G::Vertex>) {
+        for cluster in c.clusters() {
+            let sub = AsSubgraph::induced(g, cluster.iter().cloned());
+            assert_eq!(connected_components(&sub).len(), 1, "disconnected cluster");
+        }
+    }
+
+    fn count<G: UndirectedGraph>(a: Algo, g: &G, resolution: f64, seed: u64) -> usize {
+        a.ok(g, resolution, seed).number_clusters()
+    }
+
+    // ---- LouvainClusteringTest ------------------------------------------------------------
+
+    mod louvain_clustering_test {
+        use super::*;
+
+        #[test]
+        fn empty_graph_produces_empty_clustering() {
+            let g = graph(0, &[]);
+            let c = LOUVAIN.ok(&g, 1.0, 17);
+            assert_eq!(c.number_clusters(), 0);
+            assert!(c.clusters().is_empty());
+        }
+
+        #[test]
+        fn single_vertex_produces_singleton_cluster() {
+            let g = graph(1, &[]);
+            let c = LOUVAIN.ok(&g, 1.0, 42);
+            assert_eq!(cluster_sets(&c), expected(&[&[0]]));
+        }
+
+        #[test]
+        fn two_disconnected_vertices_form_separate_clusters() {
+            let c = LOUVAIN.ok(&graph(2, &[]), 1.0, 23);
+            assert_eq!(cluster_sets(&c), expected(&[&[0], &[1]]));
+        }
+
+        #[test]
+        fn complete_graph_forms_single_cluster() {
+            let c = LOUVAIN.ok(&graph(5, &clique(0, 5)), 1.0, 29);
+            assert_eq!(cluster_sets(&c), expected(&[&[0, 1, 2, 3, 4]]));
+        }
+
+        #[test]
+        fn detects_two_dense_cliques() {
+            let g = graph(6, &[(0, 1), (0, 2), (1, 2), (3, 4), (3, 5), (4, 5), (2, 3)]);
+            let c = LOUVAIN.ok(&g, 1.0, 7);
+            assert_eq!(cluster_sets(&c), expected(&[&[0, 1, 2], &[3, 4, 5]]));
+        }
+
+        #[test]
+        fn respects_edge_weights_when_forming_communities() {
+            let g = weighted(4, &[(0, 1, 4.0), (1, 2, 0.25), (2, 3, 4.0)]);
+            let c = LOUVAIN.ok(&g, 1.0, 5);
+            assert_eq!(cluster_sets(&c), expected(&[&[0, 1], &[2, 3]]));
+        }
+
+        #[test]
+        fn resolution_parameter_controls_community_granularity() {
+            let g = graph(6, &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)]);
+            assert!(count(LOUVAIN, &g, 0.5, 11) <= count(LOUVAIN, &g, 2.0, 11));
+        }
+
+        #[test]
+        fn deterministic_with_same_seed() {
+            let g = graph(6, &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)]);
+            assert_eq!(LOUVAIN.ok(&g, 1.0, 31), LOUVAIN.ok(&g, 1.0, 31));
+        }
+
+        #[test]
+        fn invalid_resolution_is_rejected() {
+            let g = graph(1, &[]);
+            for r in [0.0, -1.0, f64::NAN] {
+                assert!(matches!(
+                    LouvainClustering::new(&g, r, StdRng::seed_from_u64(53)),
+                    Err(GraphError::InvalidParameter {
+                        name: "resolution",
+                        requirement: ParameterRequirement::Positive
+                    })
+                ));
+            }
+            assert!(matches!(
+                LouvainClustering::new(&g, f64::INFINITY, StdRng::seed_from_u64(53)),
+                Err(GraphError::InvalidParameter {
+                    name: "resolution",
+                    requirement: ParameterRequirement::Finite
+                })
+            ));
+        }
+    }
+
+    // ---- LeidenClusteringTest -------------------------------------------------------------
+
+    mod leiden_clustering_test {
+        use super::*;
+
+        fn n(g: &UGraph<i32>) -> usize {
+            LEIDEN.ok(g, 1.0, 42).number_clusters()
+        }
+
+        #[test]
+        fn test_singleton_edges() {
+            assert_eq!(n(&weighted(2, &[])), 2);
+        }
+
+        #[test]
+        fn test_refinement_on_triangle_plus_isolated() {
+            assert_eq!(n(&weighted(4, &[(0, 1, 1.0), (1, 2, 1.0), (2, 0, 1.0)])), 2);
+        }
+
+        #[test]
+        fn test_empty_graph() {
+            assert_eq!(n(&weighted(0, &[])), 0);
+        }
+
+        #[test]
+        fn test_star_graph() {
+            let edges: Vec<_> = (1..6).map(|i| (0, i, 1.0)).collect();
+            assert!(n(&weighted(6, &edges)) >= 1);
+        }
+
+        #[test]
+        fn test_single_vertex() {
+            assert_eq!(n(&weighted(1, &[])), 1);
+        }
+
+        #[test]
+        fn test_self_loops() {
+            assert_eq!(n(&weighted(1, &[(0, 0, 5.0)])), 1);
+        }
+
+        #[test]
+        fn test_complete_graph_single_community() {
+            assert_eq!(n(&graph(5, &clique(0, 5))), 1);
+        }
+
+        #[test]
+        fn test_leiden_fixes_louvain_disconnected_community() {
+            assert_eq!(n(&weighted(4, &[(0, 1, 1.0)])), 3);
+        }
+
+        #[test]
+        fn test_bridge_removal_creates_communities() {
+            assert!(n(&graph(4, &[(0, 1), (2, 3)])) >= 2);
+        }
+
+        #[test]
+        fn test_two_blocks() {
+            let g = graph(
+                8,
+                &[
+                    (0, 1),
+                    (1, 2),
+                    (2, 3),
+                    (3, 0),
+                    (4, 5),
+                    (5, 6),
+                    (6, 7),
+                    (7, 4),
+                ],
+            );
+            assert!((2..=4).contains(&n(&g)));
+        }
+
+        #[test]
+        fn test_triangle_pairs() {
+            let g = graph(6, &[(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)]);
+            assert!((2..=3).contains(&n(&g)));
+        }
+
+        #[test]
+        fn test_disconnected_graph_many_components() {
+            let edges: Vec<_> = (0..5).map(|i| (2 * i, 2 * i + 1)).collect();
+            assert!(n(&graph(10, &edges)) >= 5);
+        }
+
+        #[test]
+        fn test_random_graph_small() {
+            let mut rng = StdRng::seed_from_u64(42);
+            let mut edges = Vec::new();
+            for i in 0..12 {
+                for j in i + 1..12 {
+                    if rng.random::<f64>() < 0.15 {
+                        edges.push((i, j));
+                    }
+                }
+            }
+            let g = graph(12, &edges);
+            let c = LEIDEN.ok(&g, 1.0, 42);
+            assert_partition(&g, &c);
+        }
+
+        #[test]
+        fn test_weighted_two_communities() {
+            let size = n(&weighted(4, &[(0, 1, 5.0), (2, 3, 5.0)]));
+            assert!((2..=4).contains(&size));
+        }
+
+        #[test]
+        fn test_clique_plus_tail() {
+            let mut edges = clique(0, 5);
+            edges.push((4, 5));
+            let g = graph(6, &edges);
+            assert_partition(&g, &LEIDEN.ok(&g, 1.0, 42));
+        }
+
+        #[test]
+        fn test_weighted_cpm() {
+            let g = weighted(6, &[(0, 1, 3.0), (1, 2, 2.0), (3, 4, 3.0), (4, 5, 2.0)]);
+            assert!(Algo::Leiden(Quality::Cpm).ok(&g, 1.0, 42).number_clusters() >= 2);
+        }
+
+        #[test]
+        fn test_no_edges() {
+            assert_eq!(n(&weighted(5, &[])), 5);
+        }
+
+        #[test]
+        fn test_complete_graph_plus_tail() {
+            let mut edges = clique(0, 5);
+            edges.push((5, 4));
+            let g = graph(6, &edges);
+            assert_partition(&g, &LEIDEN.ok(&g, 1.0, 42));
+        }
+
+        #[test]
+        fn test_refinement_splits_disconnected_community() {
+            assert_eq!(n(&weighted(4, &[(0, 1, 1.0)])), 3);
+        }
+
+        #[test]
+        fn test_rejects_invalid_resolution() {
+            let g = graph(1, &[]);
+            for r in [0.0, f64::NAN, f64::INFINITY] {
+                assert!(matches!(
+                    LeidenClustering::new(&g, r, Quality::Modularity, StdRng::seed_from_u64(1)),
+                    Err(GraphError::InvalidParameter {
+                        name: "resolution",
+                        ..
+                    })
+                ));
+            }
+        }
+
+        #[test]
+        fn test_rejects_negative_or_nan_weights() {
+            for (w, problem) in [
+                (-1.0, WeightProblem::Negative),
+                (f64::NAN, WeightProblem::NaN),
+                (f64::INFINITY, WeightProblem::NotFinite),
+            ] {
+                let g = weighted(2, &[(0, 1, w)]);
+                for algo in [LOUVAIN, LEIDEN] {
+                    assert_eq!(
+                        algo.run(&g, 1.0, 1).unwrap_err(),
+                        GraphError::InvalidWeight(problem)
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn test_leiden_repairs_disconnected_community_from_louvain_example() {
+            // two dense cliques joined only by weak ties through node 0, which a dense external
+            // community attracts strongly
+            let mut edges = Vec::new();
+            for (first, w) in [(1, 4.0), (4, 4.0), (7, 6.0)] {
+                for (a, b) in clique(first, 3) {
+                    edges.push((a, b, w));
+                }
+            }
+            for v in 1..=6 {
+                edges.push((0, v, 0.5));
+            }
+            for v in 7..=9 {
+                edges.push((0, v, 8.0));
+            }
+            let g = weighted(10, &edges);
+            for seed in [0, 1, 2, 3, 4, 42, 4242] {
+                let c = LEIDEN.ok(&g, 0.1, seed);
+                assert_connected_clusters(&g, &c);
+                assert!(
+                    !c.clusters()
+                        .iter()
+                        .any(|s| s.contains(&1) && s.contains(&4)),
+                    "seed {seed}: the two cliques must not share a community"
+                );
+            }
+        }
+    }
+
+    // ---- MultilevelCommunityClusteringTest ------------------------------------------------
+
+    mod multilevel_community_clustering_test {
+        use super::*;
+
+        #[test]
+        fn test_modularity_of_two_triangles() {
+            let g = two_triangles();
+            for algo in [LOUVAIN, LEIDEN] {
+                let c = algo.ok(&g, 1.0, 42);
+                assert_eq!(cluster_sets(&c), expected(&[&[0, 1, 2], &[3, 4, 5]]));
+                // 2 * (3/7 - (7/14)^2)
+                assert!((modularity(&g, &c) - 5.0 / 14.0).abs() < 1e-12);
+            }
+        }
+
+        #[test]
+        fn test_ring_of_cliques() {
+            let g = ring_of_cliques(10, 5);
+            for seed in SEEDS {
+                for algo in [LOUVAIN, LEIDEN] {
+                    let c = algo.ok(&g, 1.0, seed);
+                    assert_partition(&g, &c);
+                    // a clique per community, or pairs of adjacent cliques, both reach this
+                    assert!(modularity(&g, &c) > 0.8, "{algo:?} seed {seed}");
+                }
+            }
+        }
+
+        #[test]
+        fn test_karate_club_modularity_leiden() {
+            let g = karate_club();
+            assert_eq!(g.vertex_count(), 34);
+            for seed in SEEDS {
+                let c = LEIDEN.ok(&g, 1.0, seed);
+                assert_partition(&g, &c);
+                // 0.4198 is the optimal modularity of the karate club
+                assert!(
+                    (modularity(&g, &c) - 0.4198).abs() < 1e-4,
+                    "seed {seed}: {}",
+                    modularity(&g, &c)
+                );
+            }
+        }
+
+        #[test]
+        fn test_karate_club_modularity_louvain() {
+            let g = karate_club();
+            let mut best = 0.0f64;
+            for seed in SEEDS {
+                let c = LOUVAIN.ok(&g, 1.0, seed);
+                assert_partition(&g, &c);
+                let q = modularity(&g, &c);
+                // a single Louvain run may end in a local optimum
+                assert!(q > 0.38 && q < 0.4199, "seed {seed}: {q}");
+                best = best.max(q);
+            }
+            assert!(best > 0.41, "best modularity {best}");
+        }
+
+        #[test]
+        fn test_leiden_communities_are_connected_on_random_graphs() {
+            for seed in SEEDS {
+                for p in [0.02, 0.05, 0.1] {
+                    let mut g = UGraph::<usize>::simple();
+                    GnpRandomGraphGenerator::new(150, p, StdRng::seed_from_u64(seed), false)
+                        .unwrap()
+                        .generate_indexed(&mut g)
+                        .unwrap();
+                    for (quality, resolution) in [(Quality::Modularity, 1.0), (Quality::Cpm, 0.1)] {
+                        let c = Algo::Leiden(quality).ok(&g, resolution, seed);
+                        assert_partition(&g, &c);
+                        assert_connected_clusters(&g, &c);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn test_leiden_is_at_least_as_good_as_greedy_modularity_on_karate_club() {
+            let g = karate_club();
+            let greedy = modularity(
+                &g,
+                &GreedyModularityAlgorithm::new(&g).clustering().unwrap(),
+            );
+            let leiden = modularity(&g, &LEIDEN.ok(&g, 1.0, 7));
+            assert!(leiden >= greedy - 1e-9, "{leiden} < {greedy}");
+        }
+
+        #[test]
+        fn test_self_loops_do_not_change_structure() {
+            let mut g = two_cliques();
+            for v in 0..8 {
+                g.add_edge(&v, &v).unwrap();
+                g.add_edge(&v, &v).unwrap();
+            }
+            for seed in SEEDS {
+                for algo in [LOUVAIN, LEIDEN] {
+                    let c = algo.ok(&g, 1.0, seed);
+                    assert_eq!(
+                        cluster_sets(&c),
+                        expected(&[&[0, 1, 2, 3], &[4, 5, 6, 7]]),
+                        "{algo:?} seed {seed}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn test_multiple_edges_are_summed() {
+            // a double edge behaves like a single edge of weight two
+            let triangles = [(0, 1), (1, 2), (0, 2), (3, 4), (4, 5), (3, 5)];
+            let mut multi = graph(6, &[(2, 3)]);
+            let mut wedges: Vec<(i32, i32, f64)> = vec![(2, 3, 1.0)];
+            for (a, b) in triangles {
+                multi.add_edge(&a, &b).unwrap();
+                multi.add_edge(&a, &b).unwrap();
+                wedges.push((a, b, 2.0));
+            }
+            let w = weighted(6, &wedges);
+            let a = LEIDEN.ok(&multi, 1.0, 3);
+            let b = LEIDEN.ok(&w, 1.0, 3);
+            assert_eq!(cluster_sets(&a), cluster_sets(&b));
+            assert_eq!(a.number_clusters(), 2);
+        }
+
+        #[test]
+        fn test_cpm_respects_density_threshold() {
+            let g = two_cliques();
+            let cpm = Algo::Leiden(Quality::Cpm);
+            // cliques have density 1, the union has density 13/28
+            assert_eq!(count(cpm, &g, 0.5, 1), 2);
+            // very low threshold: everything is worth merging
+            assert_eq!(count(cpm, &g, 0.01, 1), 1);
+            // threshold above any possible density: singletons only
+            assert_eq!(count(cpm, &g, 2.0, 1), 8);
+        }
+
+        #[test]
+        fn test_cpm_does_not_depend_on_degree() {
+            // a star: under CPM a pair joined by an edge has density 1 and stays together
+            // whatever the degrees are, but with threshold 0.9 only one leaf joins the hub
+            let edges: Vec<_> = (1..12).map(|i| (0, i)).collect();
+            let g = graph(12, &edges);
+            let c = Algo::Leiden(Quality::Cpm).ok(&g, 0.9, 1);
+            assert_partition(&g, &c);
+            assert_eq!(c.clusters().iter().filter(|s| s.len() == 2).count(), 1);
+            assert_eq!(c.number_clusters(), 11);
+        }
+
+        #[test]
+        fn test_zero_weight_edges_do_not_connect() {
+            let g = weighted(4, &[(0, 1, 1.0), (2, 3, 1.0), (1, 2, 0.0)]);
+            for seed in SEEDS {
+                assert_eq!(count(LEIDEN, &g, 1.0, seed), 2);
+            }
+        }
+
+        #[test]
+        fn test_same_seed_gives_same_result() {
+            let g = karate_club();
+            for algo in [LOUVAIN, LEIDEN] {
+                assert_eq!(algo.ok(&g, 1.0, 99), algo.ok(&g, 1.0, 99));
+            }
+        }
+
+        #[test]
+        fn test_higher_resolution_gives_more_communities() {
+            let g = karate_club();
+            let low = count(LEIDEN, &g, 0.2, 5);
+            let high = count(LEIDEN, &g, 3.0, 5);
+            assert!(low < high, "{low} >= {high}");
+        }
+
+        #[test]
+        fn test_clusters_are_listed_by_first_vertex() {
+            let g = ring_of_cliques(4, 3);
+            for algo in [LOUVAIN, LEIDEN] {
+                let c = algo.ok(&g, 1.0, 9);
+                let firsts: Vec<usize> = c
+                    .clusters()
+                    .iter()
+                    .map(|s| g.vertices_cloned().position(|v| s.contains(&v)).unwrap())
+                    .collect();
+                assert!(firsts.windows(2).all(|w| w[0] < w[1]));
+            }
+        }
+
+        /// A path of 10 000 vertices runs in near-linear time (scaling guard).
+        #[test]
+        fn test_scaling_on_long_path() {
+            let edges: Vec<_> = (0..9_999).map(|i| (i, i + 1)).collect();
+            let g = graph(10_000, &edges);
+            for algo in [LOUVAIN, LEIDEN] {
+                let start = std::time::Instant::now();
+                let c = algo.ok(&g, 1.0, 1);
+                assert_partition(&g, &c);
+                assert!(start.elapsed().as_secs() < 30, "{algo:?} took too long");
+            }
+        }
     }
 }

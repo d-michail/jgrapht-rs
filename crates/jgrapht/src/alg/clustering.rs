@@ -20,10 +20,16 @@
 //! |---|---|---|
 //! | communities, fast, any size | [`label_propagation`] | randomised; takes an `Rng` |
 //! | communities by modularity | [`GreedyModularityAlgorithm`] | deterministic; [`NaiveGreedyModularityAlgorithm`] is the simple reference version |
+//! | communities by modularity or CPM, best quality | [`LeidenClustering`] | randomised; refines communities before aggregating them; `resolution` tunes the size |
+//! | communities by modularity, fast | [`LouvainClustering`] | randomised; communities may be internally disconnected |
 //! | `k` clusters by removing the edges with the highest betweenness | [`GirvanNewmanClustering`] | slow on large graphs |
 //! | exactly `k` clusters from a spanning tree | [`k_spanning_tree_clustering`], [`KSpanningTreeClustering`] | |
 //! | overlapping communities (a vertex may be in several) | [`OverlappingClustering`] | merges the friendship groups of every vertex's egonet; isolated vertices are not clustered |
 //! | to score a given clustering | [`UndirectedModularityMeasurer`] | modularity of a partition |
+
+mod multilevel;
+
+pub use multilevel::{LeidenClustering, LouvainClustering, Quality};
 
 use super::spanning::kruskal;
 use super::util::Indexed;

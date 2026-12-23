@@ -5,6 +5,17 @@ All notable changes to jgrapht-rs are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Both crates, `jgrapht` and `jgrapht-io`, share one
 version.
 
+## [Unreleased]
+
+### Added
+
+- `alg::clustering::LouvainClustering` and `LeidenClustering`: multilevel community detection by
+  modularity (both) or the Constant Potts Model (`Quality::Cpm`, Leiden), with a resolution
+  parameter and any `RngCore`. Ported from jgrapht/jgrapht#1437, which is still open upstream.
+  Constructors reject a non-positive or infinite resolution (`InvalidParameter`) and
+  `clustering()` rejects negative, NaN and infinite edge weights (`InvalidWeight`). Nothing is
+  cached: every call runs the algorithm again.
+
 ## [1.0.2] - 2026-12-12
 
 Bug fixes ported from upstream JGraphT, overlapping clustering, and results that no longer depend
