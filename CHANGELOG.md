@@ -5,6 +5,49 @@ All notable changes to jgrapht-rs are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Both crates, `jgrapht` and `jgrapht-io`, share one
 version.
 
+## [Unreleased]
+
+More cases in which `jgrapht-io` lost data without an error or wrote files that cannot be read.
+
+### Fixed
+
+- GEXF export writes the attribute `label` of a vertex as its label. It wrote the identifier and
+  dropped the attribute. Vertices without the attribute are still labelled with the identifier.
+- DOT export quotes attribute names, and values of type `AttributeType::Identifier`, that are not DOT
+  identifiers or are keywords, such as `x y` and `node`.
+- DOT export writes the cluster attributes of a subgraph as `graph [ ... ]`. The former
+  `name [ ... ]` was a vertex called like the subgraph.
+- DOT export of a graph that allows parallel edges writes each edge once, in the first subgraph that
+  has it. Repeated edges were read as additional edges.
+- DOT import merges the attributes of a repeated edge in a `strict` graph; it dropped all but the
+  first ones.
+- GEXF import applies the `<default>` of an attribute, and GraphML import that of a graph attribute.
+  The exporters leave out values that equal the default, so these were lost.
+- GraphML import reads an empty `<data/>` as an empty value; it was ignored.
+- sparse6 export of some graphs with 2, 4, 8 or 16 vertices was read with an additional loop.
+- graph6 and digraph6 import checks the length of the data before it creates the vertices.
+- LEMON export quotes identifiers with whitespace and those that start with `"`, `#` or `@`; Visio
+  export quotes those with commas, quotes or line breaks.
+- JSON export writes the boolean value `1` as `true`; it wrote `false`.
+- GML export of an unweighted graph keeps an edge attribute `weight` when `ExportEdgeWeights` is set.
+- GraphML export declares attributes whose type GraphML does not have, such as HTML, as `string`.
+
+### Changed
+
+- Exports that would lose data or write an invalid file are now an `IoError::Export`:
+  - two vertices with the same identifier, in any format that writes identifiers
+  - parallel edges in digraph6 and CSV matrices
+  - control characters that XML cannot contain, in GraphML and GEXF
+  - matrix identifiers with whitespace, and DIMACS identifiers that are not integers
+  - DOT HTML values with unbalanced angle brackets
+  - boolean JSON attributes that are not boolean, and JSON collections that share a name with each
+    other, `creator` or `version`
+- DIMACS import rejects an edge weight that is not a number, which it ignored, and a vertex 0 when
+  `renumber_vertices(false)` maps the numbers to zero-based ones, where it became vertex 1.
+- DOT import reports HTML values with `AttributeType::Html` instead of `String`.
+- `dot::is_valid_id` requires balanced angle brackets: `<b>x</b>` is three identifiers, `<<b>x</b>>`
+  is one.
+
 ## [1.2.1] - 2026-12-23
 
 ### Fixed

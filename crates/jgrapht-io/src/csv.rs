@@ -27,7 +27,6 @@ use crate::{
     BaseExporter, EventDrivenImporter, GraphExporter, GraphImporter, ImportEvent,
     IntegerIdProvider, IoError, Result,
 };
-use jgrapht::GraphExt;
 use jgrapht::{Graph, GraphMut, OutgoingGraph};
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
@@ -39,15 +38,21 @@ use std::io::{Read, Write};
 /// A supported delimiter-separated graph representation.
 pub enum CsvFormat {
     /// One edge per record: `source,target` or `source,target,weight`.
+    ///
+    /// The format has no place for vertices without edges, so the exporter leaves them out.
     EdgeList,
     /// One source and all of its targets per record.
     ///
     /// An unweighted record has the form `source,target1,target2`; when
     /// [`CsvParameter::EdgeWeights`] is enabled, each target is immediately
-    /// followed by its weight.
+    /// followed by its weight. As in JGraphT, an undirected edge is listed by
+    /// both of its ends, so an importer reads it as two edges.
     #[default]
     AdjacencyList,
     /// An adjacency matrix with one source vertex per record.
+    ///
+    /// A graph with parallel edges is an export error. An undirected edge has two
+    /// cells, so an importer reads it as two edges.
     Matrix,
 }
 
@@ -657,19 +662,18 @@ where
 {
     fn export_graph<W: Write>(&mut self, graph: &G, mut output: W) -> Result<()> {
         let weighted = self.parameters.contains(&CsvParameter::EdgeWeights);
+        let ids = crate::exporter::vertex_ids(&mut self.base, graph)?;
         match self.format {
             CsvFormat::EdgeList => {
                 for edge in graph.edges() {
                     let edge = edge.borrow();
-                    let (source, target) = crate::exporter::edge_endpoints(graph, edge)?;
-                    let source = self.base.vertex_id(source)?;
-                    let target = self.base.vertex_id(target)?;
+                    let (source, target) = crate::exporter::endpoint_ids(graph, edge, &ids)?;
                     write!(
                         output,
                         "{}{}{}",
-                        escape_field(&source, self.delimiter),
+                        escape_field(source, self.delimiter),
                         self.delimiter,
-                        escape_field(&target, self.delimiter)
+                        escape_field(target, self.delimiter)
                     )?;
                     if weighted {
                         let weight = graph
@@ -681,19 +685,19 @@ where
                 }
             }
             CsvFormat::AdjacencyList => {
-                let vertices: Vec<_> = graph.vertices_cloned().collect();
-                for vertex in &vertices {
-                    let id = self.base.vertex_id(vertex)?;
-                    write!(output, "{}", escape_field(&id, self.delimiter))?;
+                for (vertex, id) in &ids {
+                    write!(output, "{}", escape_field(id, self.delimiter))?;
                     for edge in graph.out_edges_of(vertex) {
                         let (source, target) = crate::exporter::edge_endpoints(graph, edge)?;
                         let opposite = if source == vertex { target } else { source };
-                        let id = self.base.vertex_id(opposite)?;
+                        let id = ids
+                            .get(opposite)
+                            .ok_or_else(crate::exporter::missing_endpoint)?;
                         write!(
                             output,
                             "{}{}",
                             self.delimiter,
-                            escape_field(&id, self.delimiter)
+                            escape_field(id, self.delimiter)
                         )?;
                         if weighted {
                             let weight = graph
@@ -706,35 +710,38 @@ where
                 }
             }
             CsvFormat::Matrix => {
-                let vertices: Vec<_> = graph.vertices_cloned().collect();
                 let node_ids = self.parameters.contains(&CsvParameter::MatrixNodeId);
                 let zero_missing = self
                     .parameters
                     .contains(&CsvParameter::MatrixZeroWhenNoEdge);
                 if node_ids {
-                    for vertex in &vertices {
-                        let id = self.base.vertex_id(vertex)?;
+                    for id in ids.values() {
                         write!(
                             output,
                             "{}{}",
                             self.delimiter,
-                            escape_field(&id, self.delimiter)
+                            escape_field(id, self.delimiter)
                         )?;
                     }
                     writeln!(output)?;
                 }
-                for (row, vertex) in vertices.iter().enumerate() {
+                for (vertex, id) in &ids {
                     if node_ids {
-                        let id = self.base.vertex_id(vertex)?;
                         write!(
                             output,
                             "{}{}",
-                            escape_field(&id, self.delimiter),
+                            escape_field(id, self.delimiter),
                             self.delimiter
                         )?;
                     }
-                    for (column, target) in vertices.iter().enumerate() {
-                        if let Some(edge) = graph.edge_between(vertex, target) {
+                    for (column, target) in ids.keys().enumerate() {
+                        let mut edges = graph.edges_between(vertex, target);
+                        if let Some(edge) = edges.next() {
+                            if edges.next().is_some() {
+                                return Err(IoError::Export(
+                                    "a CSV matrix cannot represent parallel edges".into(),
+                                ));
+                            }
                             if weighted {
                                 write!(
                                     output,
@@ -747,13 +754,11 @@ where
                         } else if zero_missing {
                             output.write_all(b"0")?;
                         }
-                        if column + 1 < vertices.len() {
+                        if column + 1 < ids.len() {
                             write!(output, "{}", self.delimiter)?;
                         }
                     }
-                    if row < vertices.len() {
-                        writeln!(output)?;
-                    }
+                    writeln!(output)?;
                 }
             }
         }
@@ -804,17 +809,20 @@ where
     E: Clone + Eq + Hash,
 {
     fn export_graph<W: Write>(&mut self, graph: &G, mut output: W) -> Result<()> {
-        for vertex in graph.vertices() {
-            let vertex = vertex.borrow();
-            let name = self.base.vertex_id(vertex)?;
+        let ids = crate::exporter::vertex_ids(&mut self.base, graph)?;
+        for id in ids.values() {
+            let name = escape_field(id, ',');
             writeln!(output, "Shape,{name},,{name}")?;
         }
         for edge in graph.edges() {
-            let edge = edge.borrow();
-            let (source, target) = crate::exporter::edge_endpoints(graph, edge)?;
-            let source = self.base.vertex_id(source)?;
-            let target = self.base.vertex_id(target)?;
-            writeln!(output, "Link,{source}-->{target},,,{source},{target}")?;
+            let (source, target) = crate::exporter::endpoint_ids(graph, edge.borrow(), &ids)?;
+            writeln!(
+                output,
+                "Link,{},,,{},{}",
+                escape_field(&format!("{source}-->{target}"), ','),
+                escape_field(source, ','),
+                escape_field(target, ',')
+            )?;
         }
         Ok(())
     }

@@ -192,6 +192,12 @@ impl EventDrivenImporter for DimacsEventDrivenImporter {
             let target = columns[2].parse::<usize>().map_err(|_| {
                 IoError::Import(format!("DIMACS line {}: invalid edge target", index + 1))
             })?;
+            if self.zero_based_numbering && !self.renumber_vertices && source.min(target) == 0 {
+                return Err(IoError::Import(format!(
+                    "DIMACS line {}: vertices are numbered from one",
+                    index + 1
+                )));
+            }
             let map_vertex =
                 |id: usize, vertex_map: &mut HashMap<usize, usize>, next_id: &mut usize| {
                     if self.renumber_vertices {
@@ -201,14 +207,20 @@ impl EventDrivenImporter for DimacsEventDrivenImporter {
                             mapped
                         })
                     } else if self.zero_based_numbering {
-                        id.saturating_sub(1)
+                        id - 1
                     } else {
                         id
                     }
                 };
             let source = map_vertex(source, &mut vertex_map, &mut next_id);
             let target = map_vertex(target, &mut vertex_map, &mut next_id);
-            let weight = columns.get(3).and_then(|value| value.parse().ok());
+            let weight = columns
+                .get(3)
+                .map(|value| value.parse())
+                .transpose()
+                .map_err(|_| {
+                    IoError::Import(format!("DIMACS line {}: invalid edge weight", index + 1))
+                })?;
             emit(ImportEvent::Edge((source, target, weight)))?;
             parsed_edges += 1;
         }
@@ -358,6 +370,9 @@ where
     }
 
     /// Creates an exporter using `provider` to generate vertex identifiers.
+    ///
+    /// DIMACS identifiers are integers; anything else is an [`IoError::Export`]. Importers expect
+    /// them to run from one to the number of vertices, which is up to the provider.
     pub fn with_vertex_id_provider(provider: impl FnMut(&V) -> String + 'static) -> Self {
         Self {
             base: BaseExporter::new(provider),
@@ -407,6 +422,12 @@ where
     E: Clone + Eq + std::hash::Hash,
 {
     fn export_graph<W: Write>(&mut self, graph: &G, mut output: W) -> Result<()> {
+        let ids = crate::exporter::vertex_ids(&mut self.base, graph)?;
+        if let Some(id) = ids.values().find(|id| id.parse::<usize>().is_err()) {
+            return Err(IoError::Export(format!(
+                "DIMACS vertex id {id:?} is not a non-negative integer"
+            )));
+        }
         writeln!(output, "c")?;
         writeln!(output, "c SOURCE: Generated using the JGraphT library")?;
         writeln!(output, "c")?;
@@ -419,9 +440,7 @@ where
         )?;
         for edge in graph.edges() {
             let edge = edge.borrow();
-            let (source, target) = crate::exporter::edge_endpoints(graph, edge)?;
-            let source = self.base.vertex_id(source)?;
-            let target = self.base.vertex_id(target)?;
+            let (source, target) = crate::exporter::endpoint_ids(graph, edge, &ids)?;
             write!(
                 output,
                 "{} {source} {target}",

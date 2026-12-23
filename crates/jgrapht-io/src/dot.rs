@@ -39,8 +39,10 @@ use std::io::{Read, Write};
 enum Token {
     /// An unquoted identifier, which can also be a keyword.
     Word(String),
-    /// A quoted or HTML identifier.
+    /// A quoted identifier.
     Text(String),
+    /// An HTML identifier, without its angle brackets.
+    Html(String),
     Arrow,
     LBrace,
     RBrace,
@@ -165,7 +167,7 @@ impl Lexer<'_> {
             b'<' => {
                 let end = html_end(bytes, start)
                     .ok_or_else(|| self.error(start, "unterminated HTML identifier"))?;
-                (Token::Text(self.text[start + 1..end - 1].to_owned()), end)
+                (Token::Html(self.text[start + 1..end - 1].to_owned()), end)
             }
             _ => {
                 let end = (start..bytes.len())
@@ -189,14 +191,14 @@ impl Lexer<'_> {
 }
 
 /// The offset after the `>` that closes the HTML identifier starting at `start`.
+///
+/// As in Graphviz, only the angle brackets count, also those inside quotes.
 fn html_end(bytes: &[u8], start: usize) -> Option<usize> {
     let mut depth = 0usize;
-    let mut quoted = false;
     for (i, byte) in bytes.iter().enumerate().skip(start) {
         match byte {
-            b'"' => quoted = !quoted,
-            b'<' if !quoted => depth += 1,
-            b'>' if !quoted => {
+            b'<' => depth += 1,
+            b'>' => {
                 depth -= 1;
                 if depth == 0 {
                     return Some(i + 1);
@@ -206,6 +208,11 @@ fn html_end(bytes: &[u8], start: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Whether `value` is one complete HTML identifier, with its angle brackets.
+fn is_html_id(value: &str) -> bool {
+    value.starts_with('<') && html_end(value.as_bytes(), 0) == Some(value.len())
 }
 
 /// The declaration at the start of a DOT document; see [`read_header`].
@@ -314,7 +321,7 @@ impl<'a> Parser<'a> {
             return Err(self.error("expected graph or digraph"));
         }
         let graph_id = match self.peek() {
-            Some(Token::Word(_) | Token::Text(_)) => Some(self.id()?),
+            Some(Token::Word(_) | Token::Text(_) | Token::Html(_)) => Some(self.id()?),
             _ => None,
         };
         self.expect(Token::LBrace, "'{'")?;
@@ -359,13 +366,21 @@ impl<'a> Parser<'a> {
     }
     fn id(&mut self) -> Result<String> {
         match self.peek() {
-            Some(Token::Word(v) | Token::Text(v)) => {
+            Some(Token::Word(v) | Token::Text(v) | Token::Html(v)) => {
                 let id = v.clone();
                 self.position += 1;
                 Ok(id)
             }
             _ => Err(self.error("expected identifier")),
         }
+    }
+    /// Reads the value of an attribute.
+    fn value(&mut self) -> Result<Attribute> {
+        let kind = match self.peek() {
+            Some(Token::Html(_)) => AttributeType::Html,
+            _ => AttributeType::String,
+        };
+        Ok(Attribute::new(self.id()?, kind))
     }
     fn attributes(&mut self) -> Result<AttributeMap> {
         let mut attrs = AttributeMap::new();
@@ -381,7 +396,7 @@ impl<'a> Parser<'a> {
                 }
                 let key = self.id()?;
                 self.expect(Token::Equal, "'='")?;
-                attrs.insert(key, Attribute::from(self.id()?));
+                attrs.insert(key, self.value()?);
                 if self.peek() == Some(&Token::Separator) {
                     self.position += 1;
                 }
@@ -394,7 +409,11 @@ impl<'a> Parser<'a> {
         self.nodes.entry(id).or_insert_with(|| defaults.clone());
     }
     fn endpoint(&mut self, scope: &Scope) -> Result<IndexSet<String>> {
-        if self.keyword("subgraph") && matches!(self.peek(), Some(Token::Word(_) | Token::Text(_)))
+        if self.keyword("subgraph")
+            && matches!(
+                self.peek(),
+                Some(Token::Word(_) | Token::Text(_) | Token::Html(_))
+            )
         {
             self.position += 1;
         }
@@ -451,7 +470,7 @@ impl<'a> Parser<'a> {
             if self.token(self.position + 1) == Some(&Token::Equal) {
                 let key = self.id()?;
                 self.position += 1;
-                let value = Attribute::from(self.id()?);
+                let value = self.value()?;
                 if top {
                     self.graph_attributes.insert(key.clone(), value.clone());
                 }
@@ -673,16 +692,25 @@ where
             }
             vertices.insert(id.clone(), vertex);
         }
-        let mut seen = HashSet::new();
-        for (source, target, attrs) in parsed.edges {
-            let key = if header.directed || source <= target {
-                (source.clone(), target.clone())
-            } else {
-                (target.clone(), source.clone())
-            };
-            if header.strict && !seen.insert(key) {
-                continue;
+        let mut edges = parsed.edges;
+        if header.strict {
+            // Repeated edges are one edge, with the attributes of all of them.
+            let mut merged = IndexMap::new();
+            for (source, target, attrs) in edges {
+                let key = if header.directed || source <= target {
+                    (source.clone(), target.clone())
+                } else {
+                    (target.clone(), source.clone())
+                };
+                merged
+                    .entry(key)
+                    .or_insert_with(|| (source, target, AttributeMap::new()))
+                    .2
+                    .extend(attrs);
             }
+            edges = merged.into_values().collect();
+        }
+        for (source, target, attrs) in edges {
             let (from, to) = (&vertices[&source], &vertices[&target]);
             let edge = callbacks::add_edge(graph, &mut self.edge_factory, from, to, &attrs, "DOT")?;
             if let Some(c) = self.edge_attr_consumer.as_mut() {
@@ -732,10 +760,11 @@ fn is_valid_unquoted_id(value: &str) -> bool {
 /// Valid identifiers are alphabetic/underscore names, DOT numeric literals,
 /// double-quoted strings, or HTML strings enclosed in angle brackets. A
 /// double-quoted string must end at its last character: a quote inside it needs
-/// an escape, see [`quote_id`].
+/// an escape, see [`quote_id`]. The angle brackets of an HTML string must be
+/// balanced.
 pub fn is_valid_id(value: &str) -> bool {
     (value.starts_with('"') && read_quoted(value, 0).is_some_and(|(_, end)| end == value.len()))
-        || (value.len() >= 2 && value.starts_with('<') && value.ends_with('>'))
+        || is_html_id(value)
         || is_valid_unquoted_id(value)
 }
 /// Whether `value` is a reserved word, which is an identifier only in quotes.
@@ -756,36 +785,55 @@ fn written_id(id: String, element: &str) -> Result<String> {
     }
 }
 
-/// Renders the value of a graph attribute, which may already be written in DOT syntax.
-fn graph_attribute_value(value: &Attribute) -> Cow<'_, str> {
-    if matches!(
-        value.attribute_type(),
-        AttributeType::Html | AttributeType::Identifier
-    ) || (is_valid_id(value.value()) && !is_keyword(value.value()))
-    {
-        Cow::Borrowed(value.value())
+/// Writes a name or value that may already be in DOT syntax, in quotes if it is not.
+fn quoted_if_needed(value: &str) -> Cow<'_, str> {
+    if is_valid_id(value) && !is_keyword(value) {
+        Cow::Borrowed(value)
     } else {
-        Cow::Owned(quote_id(value.value()))
+        Cow::Owned(quote_id(value))
     }
 }
 
-fn render_attributes(attrs: AttributeMap) -> String {
+/// Writes an HTML value in angle brackets.
+fn html_id(value: &str) -> Result<String> {
+    let id = format!("<{value}>");
+    if is_html_id(&id) {
+        Ok(id)
+    } else {
+        Err(IoError::Export(format!(
+            "the angle brackets of the DOT HTML value {value:?} are not balanced"
+        )))
+    }
+}
+
+/// Renders the value of a graph attribute, which may already be written in DOT syntax.
+fn graph_attribute_value(value: &Attribute) -> Result<Cow<'_, str>> {
+    let text = value.value();
+    let has_brackets = is_html_id(text) && !text.ends_with("/>");
+    if value.attribute_type() == AttributeType::Html && !has_brackets {
+        html_id(text).map(Cow::Owned)
+    } else {
+        Ok(quoted_if_needed(text))
+    }
+}
+
+fn render_attributes(attrs: AttributeMap) -> Result<String> {
     if attrs.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     let mut out = String::from(" [ ");
     for (name, value) in attrs {
-        out.push_str(&name);
+        out.push_str(&quoted_if_needed(&name));
         out.push('=');
         match value.attribute_type() {
-            AttributeType::Html => out.push_str(&format!("<{}>", value.value())),
-            AttributeType::Identifier => out.push_str(value.value()),
+            AttributeType::Html => out.push_str(&html_id(value.value())?),
+            AttributeType::Identifier => out.push_str(&quoted_if_needed(value.value())),
             _ => out.push_str(&quote_id(value.value())),
         }
         out.push(' ');
     }
     out.push(']');
-    out
+    Ok(out)
 }
 
 #[derive(Debug, Clone)]
@@ -796,11 +844,14 @@ fn render_attributes(attrs: AttributeMap) -> String {
 pub struct DotSubgraph<V, E> {
     /// Vertices whose identifiers are repeated inside the subgraph block.
     pub vertices: Vec<V>,
-    /// Edges whose endpoint statements are repeated inside the subgraph block.
+    /// The edges of the subgraph.
+    ///
+    /// If the graph allows parallel edges, an edge is written only in the first subgraph that has
+    /// it, because each statement would be another edge.
     pub edges: Vec<E>,
     /// Graph attributes written as assignments inside the subgraph block.
     pub graph_attributes: AttributeMap,
-    /// Attributes attached to the subgraph's cluster statement.
+    /// Attributes of the cluster, written as a `graph [ ... ]` statement inside the subgraph block.
     pub cluster_attributes: AttributeMap,
 }
 impl<V, E> DotSubgraph<V, E> {
@@ -822,8 +873,10 @@ type SubgraphProvider<V, E> = Box<dyn Fn() -> IndexMap<String, DotSubgraph<V, E>
 /// providers. Generated graph, vertex, and subgraph identifiers are validated
 /// against DOT's identifier grammar; [`quote_id`] turns any text into a valid
 /// identifier. Identifiers that are keywords, such as `node`, are written in
-/// quotes. Attribute values are quoted the same way, except HTML values and
-/// identifiers ([`AttributeType::Html`], [`AttributeType::Identifier`]).
+/// quotes. Attribute values are quoted the same way, except HTML values
+/// ([`AttributeType::Html`]), which are written in angle brackets. Attribute names
+/// and values of type [`AttributeType::Identifier`] that are DOT identifiers, also
+/// in quotes, are written as they are; others are quoted.
 pub struct DotExporter<V, E> {
     base: BaseExporter<V, E>,
     subgraph_provider: Option<SubgraphProvider<V, E>>,
@@ -914,13 +967,24 @@ where
         )?;
         if let Some(attrs) = self.base.graph_attributes() {
             for (k, v) in attrs {
-                writeln!(output, "  {k}={};", graph_attribute_value(&v))?;
+                writeln!(
+                    output,
+                    "  {}={};",
+                    quoted_if_needed(&k),
+                    graph_attribute_value(&v)?
+                )?;
             }
         }
         let mut ids = HashMap::new();
+        let mut used = HashSet::new();
         for vertex in graph.vertices() {
             let vertex = vertex.borrow();
             let id = written_id(self.base.vertex_id(vertex)?, "vertex")?;
+            // x and "x" are the same identifier
+            let name = read_quoted(&id, 0).filter(|_| id.starts_with('"'));
+            if !used.insert(name.map_or_else(|| id.clone(), |(name, _)| name)) {
+                return Err(crate::exporter::duplicate_id(&id));
+            }
             ids.insert(vertex.clone(), id.clone());
             writeln!(
                 output,
@@ -929,6 +993,7 @@ where
                 self.base
                     .vertex_attributes(vertex)
                     .map(render_attributes)
+                    .transpose()?
                     .unwrap_or_default()
             )?;
         }
@@ -937,23 +1002,41 @@ where
         } else {
             " -- "
         };
+        let subgraphs = self
+            .subgraph_provider
+            .as_ref()
+            .map(|provider| provider())
+            .unwrap_or_default();
+        // Unless the graph is strict, every statement is another edge. So an edge of a subgraph is
+        // written only there, and only in the first one that has it.
+        let mut in_subgraphs: HashSet<E> = HashSet::new();
+        if graph.graph_type().multiple_edges {
+            in_subgraphs.extend(subgraphs.values().flat_map(|s| s.edges.iter().cloned()));
+        }
         for edge in graph.edges() {
             let edge = edge.borrow();
-            write_edge(&mut output, graph, edge, &ids, connector, "  ", &self.base)?;
+            if !in_subgraphs.contains(edge) {
+                write_edge(&mut output, graph, edge, &ids, connector, "  ", &self.base)?;
+            }
         }
-        if let Some(provider) = &self.subgraph_provider {
-            for (name, subgraph) in provider() {
+        {
+            for (name, subgraph) in subgraphs {
                 let name = written_id(name, "subgraph")?;
                 writeln!(output, "  subgraph {name} {{")?;
                 if !subgraph.cluster_attributes.is_empty() {
                     writeln!(
                         output,
-                        "    {name}{};",
-                        render_attributes(subgraph.cluster_attributes)
+                        "    graph{};",
+                        render_attributes(subgraph.cluster_attributes)?
                     )?;
                 }
                 for (k, v) in subgraph.graph_attributes {
-                    writeln!(output, "    {k}={};", graph_attribute_value(&v))?;
+                    writeln!(
+                        output,
+                        "    {}={};",
+                        quoted_if_needed(&k),
+                        graph_attribute_value(&v)?
+                    )?;
                 }
                 for vertex in &subgraph.vertices {
                     writeln!(
@@ -965,6 +1048,9 @@ where
                     )?;
                 }
                 for edge in &subgraph.edges {
+                    if graph.graph_type().multiple_edges && !in_subgraphs.remove(edge) {
+                        continue;
+                    }
                     write_edge(
                         &mut output,
                         graph,
@@ -1008,6 +1094,7 @@ where
             .ok_or_else(crate::exporter::missing_endpoint)?,
         base.edge_attributes(edge)
             .map(render_attributes)
+            .transpose()?
             .unwrap_or_default()
     )?;
     Ok(())

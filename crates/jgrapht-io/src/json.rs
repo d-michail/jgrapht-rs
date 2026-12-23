@@ -874,11 +874,12 @@ where
 fn write_attribute<W: Write>(mut output: W, attribute: &Attribute) -> Result<()> {
     match attribute.attribute_type() {
         AttributeType::Boolean => {
-            output.write_all(if attribute.value().eq_ignore_ascii_case("true") {
-                b"true"
-            } else {
-                b"false"
-            })?;
+            let value = match attribute.value().to_ascii_lowercase().as_str() {
+                "true" | "1" => "true",
+                "false" | "0" => "false",
+                _ => return Err(IoError::Export("invalid boolean JSON attribute".into())),
+            };
+            output.write_all(value.as_bytes())?;
         }
         AttributeType::Int | AttributeType::Long => {
             let value = attribute
@@ -912,18 +913,28 @@ where
     E: Clone + Eq + Hash,
 {
     fn export_graph<W: Write>(&mut self, graph: &G, mut output: W) -> Result<()> {
+        let names = [&self.vertices_collection, &self.edges_collection];
+        if names[0] == names[1]
+            || names
+                .iter()
+                .any(|n| matches!(n.as_str(), "creator" | "version"))
+        {
+            return Err(IoError::Export(
+                "the names of the JSON collections must differ from each other, creator and version"
+                    .into(),
+            ));
+        }
+        let ids = crate::exporter::vertex_ids(&mut self.base, graph)?;
         write!(
             output,
             "{{\"creator\":\"JGraphT JSON Exporter\",\"version\":\"1\",{}:[",
             quote(&self.vertices_collection)
         )?;
-        for (index, vertex) in graph.vertices().enumerate() {
-            let vertex = vertex.borrow();
+        for (index, (vertex, id)) in ids.iter().enumerate() {
             if index > 0 {
                 output.write_all(b",")?;
             }
-            let id = self.base.vertex_id(vertex)?;
-            write!(output, "{{\"id\":{}", quote(&id))?;
+            write!(output, "{{\"id\":{}", quote(id))?;
             if let Some(attributes) = self.base.vertex_attributes(vertex) {
                 for (key, attribute) in attributes {
                     if key == "id" {
@@ -941,9 +952,7 @@ where
             if index > 0 {
                 output.write_all(b",")?;
             }
-            let (source, target) = crate::exporter::edge_endpoints(graph, edge)?;
-            let source = self.base.vertex_id(source)?;
-            let target = self.base.vertex_id(target)?;
+            let (source, target) = crate::exporter::endpoint_ids(graph, edge, &ids)?;
             output.write_all(b"{")?;
             if let Some(id) = self.base.edge_id(edge) {
                 write!(output, "\"id\":{},", quote(&id))?;
@@ -951,8 +960,8 @@ where
             write!(
                 output,
                 "\"source\":{},\"target\":{}",
-                quote(&source),
-                quote(&target)
+                quote(source),
+                quote(target)
             )?;
             if let Some(attributes) = self.base.edge_attributes(edge) {
                 for (key, attribute) in attributes {

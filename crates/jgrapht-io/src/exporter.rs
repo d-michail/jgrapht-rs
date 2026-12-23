@@ -17,7 +17,9 @@
 #![deny(missing_docs)]
 
 use crate::{AttributeMap, IoError, Result};
-use std::collections::HashMap;
+use indexmap::IndexMap;
+use jgrapht::GraphExt;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 /// Assigns stable, sequential string identifiers in first-seen order.
@@ -234,7 +236,6 @@ impl<V, E> BaseExporter<V, E> {
     }
 }
 
-/// Java's `Double.toString` differs from Rust for integral finite values.
 /// Both endpoints of `edge`.
 ///
 /// A [`Graph`](jgrapht::Graph) must give every edge it yields a source and a target that are
@@ -271,6 +272,51 @@ pub(crate) fn missing_endpoint() -> IoError {
     IoError::Export("an edge endpoint is not a vertex of the graph".into())
 }
 
+/// The identifiers of the vertices of `graph`, in its order.
+///
+/// Two vertices with the same identifier are an [`IoError::Export`]: a reader would merge them.
+pub(crate) fn vertex_ids<G>(
+    base: &mut BaseExporter<G::Vertex, G::Edge>,
+    graph: &G,
+) -> Result<IndexMap<G::Vertex, String>>
+where
+    G: jgrapht::Graph,
+    G::Vertex: Clone + Eq + Hash,
+{
+    let mut ids = IndexMap::new();
+    let mut used = HashSet::new();
+    for vertex in graph.vertices_cloned() {
+        let id = base.vertex_id(&vertex)?;
+        if !used.insert(id.clone()) {
+            return Err(duplicate_id(&id));
+        }
+        ids.insert(vertex, id);
+    }
+    Ok(ids)
+}
+
+pub(crate) fn duplicate_id(id: &str) -> IoError {
+    IoError::Export(format!("more than one vertex has the identifier {id:?}"))
+}
+
+/// The identifiers of the endpoints of `edge`; see [`edge_endpoints`].
+pub(crate) fn endpoint_ids<'i, G>(
+    graph: &G,
+    edge: &G::Edge,
+    ids: &'i IndexMap<G::Vertex, String>,
+) -> Result<(&'i str, &'i str)>
+where
+    G: jgrapht::Graph,
+    G::Vertex: Eq + Hash,
+{
+    let (source, target) = edge_endpoints(graph, edge)?;
+    match (ids.get(source), ids.get(target)) {
+        (Some(source), Some(target)) => Ok((source, target)),
+        _ => Err(missing_endpoint()),
+    }
+}
+
+/// Java's `Double.toString`, which differs from Rust for integral finite values.
 pub(crate) fn format_f64(value: f64) -> String {
     if value.is_nan() {
         return "NaN".into();

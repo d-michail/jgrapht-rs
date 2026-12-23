@@ -21,10 +21,18 @@ use std::rc::Rc;
 
 #[test]
 fn validates_dot_ids() {
-    for valid in ["abc", "_abc123", "12.5", "-3", "\"two words\"", "<b>x</b>"] {
+    for valid in [
+        "abc",
+        "_abc123",
+        "12.5",
+        "-3",
+        "\"two words\"",
+        "<<b>x</b>>",
+    ] {
         assert!(is_valid_id(valid), "{valid}");
     }
-    for invalid in ["", "two words", "1abc", "a-b"] {
+    // Graphviz reads the last one as the three identifiers <b>, x and </b>
+    for invalid in ["", "two words", "1abc", "a-b", "<b>x</b>"] {
         assert!(!is_valid_id(invalid), "{invalid}");
     }
 }

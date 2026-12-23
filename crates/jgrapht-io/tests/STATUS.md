@@ -24,6 +24,7 @@ the complete Java test matrix has not yet been brought across.
 | File | Coverage |
 |---|---|
 | `attribute_round_trip.rs` | GML, DOT, JSON, GraphML and GEXF keep random identifiers and values with special characters; truncated documents are errors; randomly damaged ones never panic |
+| `lossless.rs` | what is exported can be read back or is an export error, for all formats; defaults, subgraphs, identifiers, all small sparse6 graphs |
 | `attribute_callbacks.rs` | the same factories, fallible factories and consumers on all five importers |
 | `nesting.rs` | nesting up to `MAX_NESTING_DEPTH` is read on a 1 MB stack; deeper input is an error |
 | `error_positions.rs` | line and column of GML, JSON and DOT syntax errors |
@@ -48,8 +49,19 @@ Java classes on the same input; the rest by reading the Java sources.
   `StackOverflowError` at a depth that depends on the stack.
 - `GraphMlExporter` keeps attributes of the graph, the vertices and the edges that share a name; Java
   keeps only the last one registered and drops the values of the others.
+- GEXF export writes the vertex attribute `label` as the label; Java writes the identifier and drops the
+  attribute. GEXF import applies attribute defaults, and GraphML import those of the graph.
+- DOT export quotes attribute names, writes cluster attributes as `graph [ ... ]` and, in graphs with
+  parallel edges, writes an edge of a subgraph only there; Java writes a vertex named after the
+  subgraph and the edge twice.
+- Duplicate vertex identifiers, parallel edges in digraph6 and CSV matrices, characters that XML cannot
+  contain, and identifiers that the matrix and DIMACS formats cannot hold are export errors; Java
+  writes the file. LEMON and Visio identifiers are quoted when needed.
+- sparse6 export pads with a zero first where the format requires it; Java always pads with ones, which
+  adds a loop to some graphs with 2, 4, 8 or 16 vertices.
+- DIMACS import rejects weights that are not numbers; Java ignores them.
 - The attribute-aware factories of the GML, GraphML and GEXF importers, the graph attribute
   consumers of GML and JSON, `read_header` and `quote_id` have no Java counterpart.
 
-Current Rust integration tests: 386, including injected reader/writer failures, importer reuse and
+Current Rust integration tests: 410, including injected reader/writer failures, importer reuse and
 direct shared-layer parity coverage. All planned formats and the shared layer are complete.

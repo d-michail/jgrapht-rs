@@ -170,7 +170,8 @@ mod exporter_test {
         let mut exporter = DotExporter::new();
         exporter.set_subgraph_provider(move || IndexMap::from([("subg".into(), subgraph.clone())]));
         let output = exporter.export_to_string(&graph).unwrap();
-        assert!(output.contains("  subgraph subg {\n    subg [ label=\"\" ];\n    pencolor=transparent;\n    1;\n    2;\n    1 -- 2;\n  }"));
+        // Java writes `subg [ label="" ];`, which is a vertex named subg
+        assert!(output.contains("  subgraph subg {\n    graph [ label=\"\" ];\n    pencolor=transparent;\n    1;\n    2;\n    1 -- 2;\n  }"));
     }
 }
 

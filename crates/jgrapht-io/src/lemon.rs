@@ -32,7 +32,10 @@ use std::io::Write;
 pub enum LemonParameter {
     /// Emit graph edge weights in the arc table.
     ExportEdgeWeights,
-    /// Quote identifiers and escape them using Java string-literal rules.
+    /// Quote all identifiers and escape them using Java string-literal rules.
+    ///
+    /// Without it, only identifiers that LGF cannot hold otherwise are quoted: those with
+    /// whitespace and those that start with `"`, `#` or `@`.
     EscapeStringsAsJava,
 }
 
@@ -83,7 +86,8 @@ where
     }
 
     fn prepare(&self, value: &str) -> String {
-        if !self.escape_strings {
+        let is_word = !value.starts_with(['"', '#', '@']) && !value.contains(char::is_whitespace);
+        if is_word && !self.escape_strings {
             return value.to_owned();
         }
         let escaped = value
@@ -112,14 +116,13 @@ where
     E: Clone + Eq + Hash,
 {
     fn export_graph<W: Write>(&mut self, graph: &G, mut output: W) -> Result<()> {
+        let ids = crate::exporter::vertex_ids(&mut self.base, graph)?;
         writeln!(output, "#Creator: JGraphT Lemon (LGF) Exporter")?;
         writeln!(output, "#Version: 1\n")?;
         writeln!(output, "@nodes")?;
         writeln!(output, "label")?;
-        for vertex in graph.vertices() {
-            let vertex = vertex.borrow();
-            let id = self.base.vertex_id(vertex)?;
-            writeln!(output, "{}", self.prepare(&id))?;
+        for id in ids.values() {
+            writeln!(output, "{}", self.prepare(id))?;
         }
         writeln!(output)?;
         writeln!(output, "@arcs")?;
@@ -130,15 +133,8 @@ where
         )?;
         for edge in graph.edges() {
             let edge = edge.borrow();
-            let (source, target) = crate::exporter::edge_endpoints(graph, edge)?;
-            let source = self.base.vertex_id(source)?;
-            let target = self.base.vertex_id(target)?;
-            write!(
-                output,
-                "{}\t{}",
-                self.prepare(&source),
-                self.prepare(&target)
-            )?;
+            let (source, target) = crate::exporter::endpoint_ids(graph, edge, &ids)?;
+            write!(output, "{}\t{}", self.prepare(source), self.prepare(target))?;
             if self.export_weights {
                 write!(
                     output,

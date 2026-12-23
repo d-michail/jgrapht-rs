@@ -18,7 +18,9 @@
 ///
 /// An XML reader turns `\r` into a newline, and newlines and tabs in attributes into spaces, unless
 /// they are character references.
-fn escape(value: &str, in_attribute: bool) -> String {
+use crate::{IoError, Result};
+
+fn escape(value: &str, in_attribute: bool) -> Result<String> {
     let mut output = String::with_capacity(value.len());
     for character in value.chars() {
         match character {
@@ -29,18 +31,22 @@ fn escape(value: &str, in_attribute: bool) -> String {
             '\r' => output.push_str("&#13;"),
             '\n' if in_attribute => output.push_str("&#10;"),
             '\t' if in_attribute => output.push_str("&#9;"),
+            // XML 1.0 has no notation for these, not even as character references
+            '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+                return Err(IoError::Export(format!(
+                    "XML cannot contain the character {character:?}"
+                )));
+            }
             _ => output.push(character),
         }
     }
-    output
+    Ok(output)
 }
 
-/// Escapes the text of an element.
-pub(crate) fn escape_text(value: &str) -> String {
+pub(crate) fn escape_text(value: &str) -> Result<String> {
     escape(value, false)
 }
 
-/// Escapes the value of an attribute.
-pub(crate) fn escape_attribute(value: &str) -> String {
+pub(crate) fn escape_attribute(value: &str) -> Result<String> {
     escape(value, true)
 }

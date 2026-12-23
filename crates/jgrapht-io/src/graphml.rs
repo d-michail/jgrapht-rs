@@ -142,6 +142,7 @@ fn element_attributes(
 
 fn parse<R: Read>(input: R) -> Result<ParsedDocument> {
     let mut reader = Reader::from_reader(BufReader::new(input));
+    reader.config_mut().expand_empty_elements = true;
     let mut buffer = Vec::new();
     let mut keys = IndexMap::<String, Key>::new();
     let mut nodes = Vec::new();
@@ -222,53 +223,6 @@ fn parse<R: Read>(input: R) -> Result<ParsedDocument> {
                     _ => {}
                 }
             }
-            Event::Empty(element) => match element.local_name().as_ref() {
-                b"graphml" => root_seen = true,
-                b"graph" => graph_seen = true,
-                b"key" => {
-                    let id = xml_attr(&reader, &element, b"id")?
-                        .ok_or_else(|| IoError::Import("GraphML key is missing id".into()))?;
-                    let target =
-                        xml_attr(&reader, &element, b"for")?.unwrap_or_else(|| "all".into());
-                    let name =
-                        xml_attr(&reader, &element, b"attr.name")?.unwrap_or_else(|| id.clone());
-                    let kind = graphml_type(
-                        xml_attr(&reader, &element, b"attr.type")?
-                            .as_deref()
-                            .unwrap_or("string"),
-                    );
-                    keys.insert(
-                        id,
-                        Key {
-                            target,
-                            name,
-                            kind,
-                            default: None,
-                        },
-                    );
-                }
-                b"node" => nodes.push(ParsedNode {
-                    id: xml_attr(&reader, &element, b"id")?
-                        .ok_or_else(|| IoError::Import("GraphML node is missing id".into()))?,
-                    attributes: element_attributes(&reader, &element, &[b"id"])?,
-                }),
-                b"edge" => edges.push(ParsedEdge {
-                    id: xml_attr(&reader, &element, b"id")?,
-                    source: xml_attr(&reader, &element, b"source")?
-                        .ok_or_else(|| IoError::Import("GraphML edge is missing source".into()))?,
-                    target: xml_attr(&reader, &element, b"target")?
-                        .ok_or_else(|| IoError::Import("GraphML edge is missing target".into()))?,
-                    attributes: element_attributes(
-                        &reader,
-                        &element,
-                        &[b"id", b"source", b"target"],
-                    )?,
-                }),
-                b"hyperedge" | b"port" => {
-                    return Err(IoError::Import("unsupported GraphML element".into()));
-                }
-                _ => {}
-            },
             Event::Text(value) => {
                 if in_default || data_key.is_some() {
                     text.push_str(&value.xml10_content().map_err(invalid_text)?);
@@ -352,29 +306,23 @@ fn parse<R: Read>(input: R) -> Result<ParsedDocument> {
     if !root_seen || !graph_seen {
         return Err(IoError::Import("input is not a GraphML graph".into()));
     }
-    for node in &mut nodes {
-        for key in keys
-            .values()
-            .filter(|key| matches!(key.target.as_str(), "node" | "all"))
-        {
-            if let Some(default) = &key.default {
-                node.attributes
+    let add_defaults = |attributes: &mut AttributeMap, component: &str| {
+        for key in keys.values() {
+            if (key.target == component || key.target == "all")
+                && let Some(default) = &key.default
+            {
+                attributes
                     .entry(key.name.clone())
                     .or_insert_with(|| Attribute::new(default, key.kind));
             }
         }
+    };
+    add_defaults(&mut graph_attributes, "graph");
+    for node in &mut nodes {
+        add_defaults(&mut node.attributes, "node");
     }
     for edge in &mut edges {
-        for key in keys
-            .values()
-            .filter(|key| matches!(key.target.as_str(), "edge" | "all"))
-        {
-            if let Some(default) = &key.default {
-                edge.attributes
-                    .entry(key.name.clone())
-                    .or_insert_with(|| Attribute::new(default, key.kind));
-            }
-        }
+        add_defaults(&mut edge.attributes, "edge");
     }
     Ok(ParsedDocument {
         graph_attributes,
@@ -976,15 +924,12 @@ where
             writeln!(
                 output,
                 "    <data key=\"{}\">{}</data>",
-                escape_attribute(&key),
-                escape_text(&value)
+                escape_attribute(&key)?,
+                escape_text(&value)?
             )?;
         }
-        let mut ids = IndexMap::new();
-        for vertex in graph.vertices() {
-            let vertex = vertex.borrow();
-            let id = self.base.vertex_id(vertex)?;
-            ids.insert(vertex.clone(), id.clone());
+        let ids = crate::exporter::vertex_ids(&mut self.base, graph)?;
+        for (vertex, id) in &ids {
             let attrs = self.base.vertex_attributes(vertex).unwrap_or_default();
             let mut data = Vec::new();
             if self.export_vertex_labels {
@@ -1004,13 +949,13 @@ where
             write_component(
                 &mut output,
                 "node",
-                &format!("id=\"{}\"", escape_attribute(&id)),
+                &format!("id=\"{}\"", escape_attribute(id)?),
                 &data,
             )?;
         }
         for edge in graph.edges() {
             let edge = edge.borrow();
-            let (source, target) = crate::exporter::edge_endpoints(graph, edge)?;
+            let (source, target) = crate::exporter::endpoint_ids(graph, edge, &ids)?;
             let attrs = self.base.edge_attributes(edge).unwrap_or_default();
             let mut data = Vec::new();
             if self.export_edge_labels {
@@ -1036,21 +981,16 @@ where
             let edge_id = self
                 .base
                 .edge_id(edge)
-                .map(|id| format!("id=\"{}\" ", escape_attribute(&id)))
+                .map(|id| escape_attribute(&id).map(|id| format!("id=\"{id}\" ")))
+                .transpose()?
                 .unwrap_or_default();
             write_component(
                 &mut output,
                 "edge",
                 &format!(
                     "{edge_id}source=\"{}\" target=\"{}\"",
-                    escape_attribute(
-                        ids.get(source)
-                            .ok_or_else(crate::exporter::missing_endpoint)?
-                    ),
-                    escape_attribute(
-                        ids.get(target)
-                            .ok_or_else(crate::exporter::missing_endpoint)?
-                    )
+                    escape_attribute(source)?,
+                    escape_attribute(target)?
                 ),
                 &data,
             )?;
@@ -1070,16 +1010,23 @@ fn write_key<W: Write>(
 ) -> Result<()> {
     let attrs = format!(
         "id=\"{}\" for=\"{}\" attr.name=\"{}\" attr.type=\"{}\"",
-        escape_attribute(id),
+        escape_attribute(id)?,
         category,
-        escape_attribute(name),
-        kind
+        escape_attribute(name)?,
+        // GraphML has no other types
+        match kind {
+            AttributeType::Null
+            | AttributeType::Html
+            | AttributeType::Unknown
+            | AttributeType::Identifier => AttributeType::String,
+            kind => kind,
+        }
     );
     if let Some(default) = default {
         writeln!(
             output,
             "  <key {attrs}><default>{}</default></key>",
-            escape_text(default)
+            escape_text(default)?
         )?;
     } else {
         writeln!(output, "  <key {attrs}/>")?;
@@ -1119,8 +1066,8 @@ fn write_component<W: Write>(
             writeln!(
                 output,
                 "      <data key=\"{}\">{}</data>",
-                escape_attribute(key),
-                escape_text(value)
+                escape_attribute(key)?,
+                escape_text(value)?
             )?;
         }
         writeln!(output, "    </{element}>")?;

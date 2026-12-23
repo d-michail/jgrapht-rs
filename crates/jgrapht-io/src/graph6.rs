@@ -205,6 +205,15 @@ impl EventDrivenImporter for Graph6EventDrivenImporter {
         };
         let mut bits = BitReader::new(encoded.as_bytes())?;
         let count = bits.vertex_count()?;
+        // Check the length first: a few bytes can declare billions of vertices.
+        let needed = match format {
+            Graph6Format::Graph6 => count.saturating_mul(count.saturating_sub(1)) / 2,
+            Graph6Format::Digraph6 => count.saturating_mul(count),
+            Graph6Format::Sparse6 => 0,
+        };
+        if bits.remaining() < needed {
+            return Err(IoError::Import("graph6 adjacency data is truncated".into()));
+        }
         emit(ImportEvent::Start)?;
         emit(ImportEvent::VertexCount(count))?;
         for vertex in 0..count {
@@ -212,10 +221,6 @@ impl EventDrivenImporter for Graph6EventDrivenImporter {
         }
         match format {
             Graph6Format::Graph6 => {
-                let needed = count.saturating_mul(count.saturating_sub(1)) / 2;
-                if bits.remaining() < needed {
-                    return Err(IoError::Import("graph6 adjacency data is truncated".into()));
-                }
                 for high in 0..count {
                     for low in 0..high {
                         if bits.read(1)? == 1 {
@@ -225,12 +230,6 @@ impl EventDrivenImporter for Graph6EventDrivenImporter {
                 }
             }
             Graph6Format::Digraph6 => {
-                let needed = count.saturating_mul(count);
-                if bits.remaining() < needed {
-                    return Err(IoError::Import(
-                        "digraph6 adjacency data is truncated".into(),
-                    ));
-                }
                 for source in 0..count {
                     for target in 0..count {
                         if bits.read(1)? == 1 {
@@ -367,7 +366,7 @@ where
 ///
 /// `graph6` requires a simple undirected graph, `sparse6` requires an
 /// undirected graph but preserves loops and parallel edges, and `digraph6`
-/// requires a directed graph. Application-level vertex identifiers and edge
+/// requires a directed graph without parallel edges. Application-level vertex identifiers and edge
 /// weights are not stored.
 pub struct Graph6Exporter {
     format: Graph6Format,
@@ -431,7 +430,13 @@ impl<G: Graph> GraphExporter<G> for Graph6Exporter {
             Graph6Format::Digraph6 => {
                 for source in &vertices {
                     for target in &vertices {
-                        bits.bit(graph.contains_edge_between(source, target));
+                        let edges = graph.edges_between(source, target).take(2).count();
+                        if edges > 1 {
+                            return Err(IoError::Export(
+                                "digraph6 cannot represent parallel edges".into(),
+                            ));
+                        }
+                        bits.bit(edges == 1);
                     }
                 }
             }
@@ -469,6 +474,14 @@ impl<G: Graph> GraphExporter<G> for Graph6Exporter {
                         bits.integer(low as u64, width);
                         edge_index += 1;
                     }
+                }
+                // Padding with ones reads as "the next vertex has an edge to the last one". That is
+                // past the end, except after the last but one vertex of 2^width: there it is a
+                // loop at the last vertex, and the format puts a zero first.
+                let padding = (6 - usize::from(bits.used)) % 6;
+                if padding > width && vertices.len() == 1 << width && current + 2 == vertices.len()
+                {
+                    bits.bit(false);
                 }
                 while bits.used != 0 {
                     bits.bit(true);

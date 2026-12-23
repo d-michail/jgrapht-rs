@@ -29,7 +29,7 @@
 //! | DOT (Graphviz) | [`dot`] | yes | yes |
 //! | GraphML | [`graphml`] | yes | yes |
 //! | GEXF | [`gexf`] | yes | yes |
-//! | Lemon | [`lemon`] | yes | yes |
+//! | Lemon | [`lemon`] | no | yes |
 //! | Matrix (adjacency and Laplacians) | [`matrix`] | no | yes |
 //! | TSPLIB | [`tsplib`] | yes | no |
 //!

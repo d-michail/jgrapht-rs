@@ -49,7 +49,8 @@ pub enum MatrixFormat {
 ///
 /// Vertices receive sequential integer identifiers by default. Adjacency
 /// matrices support directed and undirected graphs; both Laplacian formats
-/// require an undirected graph.
+/// require an undirected graph. Identifiers with whitespace are an export error,
+/// because spaces separate the columns.
 pub struct MatrixExporter<V, E> {
     base: BaseExporter<V, E>,
     format: MatrixFormat,
@@ -109,9 +110,11 @@ where
             ));
         }
         let vertices: Vec<_> = graph.vertices_cloned().collect();
-        let mut ids = IndexMap::new();
-        for vertex in &vertices {
-            ids.insert(vertex.clone(), self.base.vertex_id(vertex)?);
+        let ids = crate::exporter::vertex_ids(&mut self.base, graph)?;
+        if let Some(id) = ids.values().find(|id| id.contains(char::is_whitespace)) {
+            return Err(IoError::Export(format!(
+                "matrix row and column id {id:?} contains whitespace"
+            )));
         }
         let id = |vertex: &V| {
             ids.get(vertex).ok_or_else(|| {

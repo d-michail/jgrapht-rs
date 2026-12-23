@@ -31,12 +31,17 @@ use crate::{
 };
 use indexmap::IndexMap;
 use jgrapht::{DefaultEdge, Graph, GraphMut};
+use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::io::{BufReader, Read, Write};
+
+fn invalid_text(error: impl std::fmt::Display) -> IoError {
+    IoError::Import(format!("invalid GEXF text: {error}"))
+}
 
 fn attr<R: Read>(
     reader: &Reader<BufReader<R>>,
@@ -85,6 +90,8 @@ enum Item {
 struct AttributeDefinition {
     name: String,
     kind: AttributeType,
+    /// The value of the elements that do not have the attribute.
+    default: Option<Attribute>,
 }
 
 fn gexf_type(value: &str) -> AttributeType {
@@ -101,10 +108,14 @@ fn gexf_type(value: &str) -> AttributeType {
 /// Reads the attributes of the `graph` element, the nodes and the edges.
 fn parse<R: Read>(input: R) -> Result<(AttributeMap, Vec<Item>)> {
     let mut reader = Reader::from_reader(BufReader::new(input));
+    reader.config_mut().expand_empty_elements = true;
     let mut buffer = Vec::new();
     let mut items = Vec::new();
-    let mut node_definitions = HashMap::new();
-    let mut edge_definitions = HashMap::new();
+    let mut node_definitions = IndexMap::new();
+    let mut edge_definitions = IndexMap::new();
+    let mut definition_id = None::<String>;
+    let mut in_default = false;
+    let mut text = String::new();
     let mut definition_class = None::<String>;
     let mut current_node = None::<Node>;
     let mut current_edge = None::<Edge>;
@@ -141,13 +152,19 @@ fn parse<R: Read>(input: R) -> Result<(AttributeMap, Vec<Item>)> {
                     b"edges" if current_node.is_some() => ignored_depth = 1,
                     b"edges" => edges_depth += 1,
                     b"attributes" => definition_class = attr(&reader, &element, b"class")?,
-                    b"attribute" => add_definition(
-                        &reader,
-                        &element,
-                        definition_class.as_deref(),
-                        &mut node_definitions,
-                        &mut edge_definitions,
-                    )?,
+                    b"attribute" => {
+                        definition_id = add_definition(
+                            &reader,
+                            &element,
+                            definition_class.as_deref(),
+                            &mut node_definitions,
+                            &mut edge_definitions,
+                        )?;
+                    }
+                    b"default" => {
+                        in_default = definition_id.is_some();
+                        text.clear();
+                    }
                     b"node" => {
                         if nodes_depth == 0 {
                             return Err(IoError::Import("GEXF node must be inside nodes".into()));
@@ -171,40 +188,26 @@ fn parse<R: Read>(input: R) -> Result<(AttributeMap, Vec<Item>)> {
                     _ => {}
                 }
             }
-            Event::Empty(element) => {
-                if ignored_depth > 0 {
-                    buffer.clear();
-                    continue;
+            Event::Text(value) => {
+                if in_default {
+                    text.push_str(&value.xml10_content().map_err(invalid_text)?);
                 }
-                match element.local_name().as_ref() {
-                    b"node" => {
-                        if nodes_depth == 0 {
-                            return Err(IoError::Import("GEXF node must be inside nodes".into()));
-                        }
-                        items.push(Item::Node(read_node(&reader, &element)?));
+            }
+            Event::CData(value) => {
+                if in_default {
+                    text.push_str(&value.xml10_content().map_err(invalid_text)?);
+                }
+            }
+            Event::GeneralRef(reference) => {
+                if in_default {
+                    if let Some(character) = reference.resolve_char_ref().map_err(invalid_text)? {
+                        text.push(character);
+                    } else {
+                        let name = reference.decode().map_err(invalid_text)?;
+                        text.push_str(resolve_predefined_entity(&name).ok_or_else(|| {
+                            IoError::Import(format!("unknown GEXF entity {name:?}"))
+                        })?);
                     }
-                    b"edge" => {
-                        if edges_depth == 0 {
-                            return Err(IoError::Import("GEXF edge must be inside edges".into()));
-                        }
-                        items.push(Item::Edge(read_edge(&reader, &element)?));
-                    }
-                    b"attribute" => add_definition(
-                        &reader,
-                        &element,
-                        definition_class.as_deref(),
-                        &mut node_definitions,
-                        &mut edge_definitions,
-                    )?,
-                    b"attvalue" => add_attvalue(
-                        &reader,
-                        &element,
-                        current_node.as_mut(),
-                        current_edge.as_mut(),
-                        &node_definitions,
-                        &edge_definitions,
-                    )?,
-                    _ => {}
                 }
             }
             Event::End(element) => {
@@ -228,6 +231,23 @@ fn parse<R: Read>(input: R) -> Result<(AttributeMap, Vec<Item>)> {
                     b"nodes" => nodes_depth = nodes_depth.saturating_sub(1),
                     b"edges" => edges_depth = edges_depth.saturating_sub(1),
                     b"attributes" => definition_class = None,
+                    b"attribute" => definition_id = None,
+                    b"default" => {
+                        in_default = false;
+                        let definitions = match definition_class.as_deref() {
+                            Some("node") => &mut node_definitions,
+                            _ => &mut edge_definitions,
+                        };
+                        if let Some(id) = &definition_id
+                            && let Some(definition) = definitions.get_mut(id)
+                        {
+                            let value = match definition.kind {
+                                AttributeType::String => text.as_str(),
+                                _ => text.trim(),
+                            };
+                            definition.default = Some(Attribute::new(value, definition.kind));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -246,6 +266,19 @@ fn parse<R: Read>(input: R) -> Result<(AttributeMap, Vec<Item>)> {
     }
     if !root_seen || !graph_seen {
         return Err(IoError::Import("input is not a GEXF graph".into()));
+    }
+    for item in &mut items {
+        let (attributes, definitions) = match item {
+            Item::Node(node) => (&mut node.attributes, &node_definitions),
+            Item::Edge(edge) => (&mut edge.attributes, &edge_definitions),
+        };
+        for definition in definitions.values() {
+            if let Some(default) = &definition.default {
+                attributes
+                    .entry(definition.name.clone())
+                    .or_insert_with(|| default.clone());
+            }
+        }
     }
     Ok((graph_attributes, items))
 }
@@ -291,15 +324,16 @@ fn read_edge<R: Read>(reader: &Reader<BufReader<R>>, element: &BytesStart<'_>) -
     })
 }
 
+/// Records the attribute declared by `element` and returns its identifier.
 fn add_definition<R: Read>(
     reader: &Reader<BufReader<R>>,
     element: &BytesStart<'_>,
     class: Option<&str>,
-    nodes: &mut HashMap<String, AttributeDefinition>,
-    edges: &mut HashMap<String, AttributeDefinition>,
-) -> Result<()> {
+    nodes: &mut IndexMap<String, AttributeDefinition>,
+    edges: &mut IndexMap<String, AttributeDefinition>,
+) -> Result<Option<String>> {
     let Some(class) = class else {
-        return Ok(());
+        return Ok(None);
     };
     let id = attr(reader, element, b"id")?
         .ok_or_else(|| IoError::Import("GEXF attribute is missing id".into()))?;
@@ -309,13 +343,18 @@ fn add_definition<R: Read>(
             .as_deref()
             .unwrap_or("string"),
     );
-    let definition = AttributeDefinition { name, kind };
-    if class == "node" {
-        nodes.insert(id, definition);
-    } else if class == "edge" {
-        edges.insert(id, definition);
-    }
-    Ok(())
+    let definition = AttributeDefinition {
+        name,
+        kind,
+        default: None,
+    };
+    let definitions = match class {
+        "node" => nodes,
+        "edge" => edges,
+        _ => return Ok(None),
+    };
+    definitions.insert(id.clone(), definition);
+    Ok(Some(id))
 }
 
 fn add_attvalue<R: Read>(
@@ -323,8 +362,8 @@ fn add_attvalue<R: Read>(
     element: &BytesStart<'_>,
     node: Option<&mut Node>,
     edge: Option<&mut Edge>,
-    node_defs: &HashMap<String, AttributeDefinition>,
-    edge_defs: &HashMap<String, AttributeDefinition>,
+    node_defs: &IndexMap<String, AttributeDefinition>,
+    edge_defs: &IndexMap<String, AttributeDefinition>,
 ) -> Result<()> {
     let id = attr(reader, element, b"for")?
         .ok_or_else(|| IoError::Import("GEXF attvalue is missing for".into()))?;
@@ -854,7 +893,8 @@ where
     /// Sets the provider of vertex attributes.
     ///
     /// Only attributes registered with [`Self::register_attribute`] are
-    /// emitted.
+    /// emitted, except that the attribute `label` supplies the label of the
+    /// vertex. A vertex without one is labelled with its identifier.
     pub fn set_vertex_attribute_provider(
         &mut self,
         provider: impl Fn(&V) -> AttributeMap + 'static,
@@ -950,17 +990,17 @@ where
         if self.parameter(GexfParameter::ExportMeta) {
             writeln!(output, "  <meta>")?;
             if let Some(value) = &self.creator {
-                writeln!(output, "    <creator>{}</creator>", escape_text(value))?;
+                writeln!(output, "    <creator>{}</creator>", escape_text(value)?)?;
             }
             if let Some(value) = &self.description {
                 writeln!(
                     output,
                     "    <description>{}</description>",
-                    escape_text(value)
+                    escape_text(value)?
                 )?;
             }
             if let Some(value) = &self.keywords {
-                writeln!(output, "    <keywords>{}</keywords>", escape_text(value))?;
+                writeln!(output, "    <keywords>{}</keywords>", escape_text(value)?)?;
             }
             writeln!(output, "  </meta>")?;
         }
@@ -976,19 +1016,16 @@ where
         write_attribute_declarations(&mut output, "node", &self.node_attributes)?;
         write_attribute_declarations(&mut output, "edge", &self.edge_attributes)?;
         writeln!(output, "    <nodes>")?;
-        let mut ids = IndexMap::new();
-        for vertex in graph.vertices() {
-            let vertex = vertex.borrow();
-            let id = self.base.vertex_id(vertex)?;
-            ids.insert(vertex.clone(), id.clone());
+        let ids = crate::exporter::vertex_ids(&mut self.base, graph)?;
+        for (vertex, id) in &ids {
             let attributes = self.base.vertex_attributes(vertex).unwrap_or_default();
             write_gexf_component(
                 &mut output,
                 "node",
                 &format!(
                     "id=\"{}\" label=\"{}\"",
-                    escape_attribute(&id),
-                    escape_attribute(&id)
+                    escape_attribute(id)?,
+                    escape_attribute(attributes.get("label").map_or(id, Attribute::value))?
                 ),
                 &attributes,
                 &self.node_attributes,
@@ -997,7 +1034,7 @@ where
         writeln!(output, "    </nodes>\n    <edges>")?;
         for edge in graph.edges() {
             let edge = edge.borrow();
-            let (source, target) = crate::exporter::edge_endpoints(graph, edge)?;
+            let (source, target) = crate::exporter::endpoint_ids(graph, edge, &ids)?;
             write!(
                 output,
                 "      <edge id=\"{}\" source=\"{}\" target=\"{}\"",
@@ -1005,15 +1042,9 @@ where
                     &self.base.edge_id(edge).ok_or_else(|| IoError::Export(
                         "GEXF edge id provider is missing".into()
                     ))?
-                ),
-                escape_attribute(
-                    ids.get(source)
-                        .ok_or_else(crate::exporter::missing_endpoint)?
-                ),
-                escape_attribute(
-                    ids.get(target)
-                        .ok_or_else(crate::exporter::missing_endpoint)?
-                )
+                )?,
+                escape_attribute(source)?,
+                escape_attribute(target)?
             )?;
             if self.parameter(GexfParameter::ExportEdgeTypes) {
                 write!(
@@ -1037,7 +1068,7 @@ where
             if self.parameter(GexfParameter::ExportEdgeLabels)
                 && let Some(label) = attributes.get("label")
             {
-                write!(output, " label=\"{}\"", escape_attribute(label.value()))?;
+                write!(output, " label=\"{}\"", escape_attribute(label.value())?)?;
             }
             if self.edge_attributes.iter().any(|(name, details)| {
                 attributes
@@ -1071,7 +1102,7 @@ fn write_attribute_declarations<W: Write>(
                 output,
                 "      <attribute id=\"{}\" title=\"{}\" type=\"{}\"/>",
                 details.id,
-                escape_attribute(name),
+                escape_attribute(name)?,
                 details.kind.as_str()
             )?;
         } else {
@@ -1079,14 +1110,14 @@ fn write_attribute_declarations<W: Write>(
                 output,
                 "      <attribute id=\"{}\" title=\"{}\" type=\"{}\">",
                 details.id,
-                escape_attribute(name),
+                escape_attribute(name)?,
                 details.kind.as_str()
             )?;
             if let Some(value) = &details.default {
-                writeln!(output, "        <default>{}</default>", escape_text(value))?;
+                writeln!(output, "        <default>{}</default>", escape_text(value)?)?;
             }
             if let Some(value) = &details.options {
-                writeln!(output, "        <options>{}</options>", escape_text(value))?;
+                writeln!(output, "        <options>{}</options>", escape_text(value)?)?;
             }
             writeln!(output, "      </attribute>")?;
         }
@@ -1110,7 +1141,7 @@ fn write_attvalues<W: Write>(
                 output,
                 "{indent}  <attvalue for=\"{}\" value=\"{}\"/>",
                 details.id,
-                escape_attribute(value.value())
+                escape_attribute(value.value())?
             )?;
         }
     }

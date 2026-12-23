@@ -402,7 +402,8 @@ fn attributes(pairs: &[Pair<'_>], reserved: &[&str], syntax: GmlStringSyntax) ->
 /// the destination is weighted. Other node and edge attributes are reported to
 /// the configured consumers; nested structures are represented as strings, with
 /// their own strings as they are written in the input.
-/// Node identifiers are also reported as an `ID` vertex attribute.
+/// Node identifiers are also reported as an `ID` vertex attribute. As in JGraphT,
+/// an edge without an integer `source` and `target` is skipped.
 ///
 /// Numbers may have a sign and an exponent. Strings are decoded as
 /// [`GmlStringSyntax`] describes. Lists may be nested
@@ -907,6 +908,8 @@ where
                     .ok_or_else(crate::exporter::missing_endpoint)?
             )?;
             let edge_attributes = self.base.edge_attributes(edge).unwrap_or_default();
+            let writes_weight =
+                self.is_parameter(GmlParameter::ExportEdgeWeights) && graph.graph_type().weighted;
             if self.is_parameter(GmlParameter::ExportEdgeLabels) {
                 let label = edge_attributes.get("label").map_or_else(
                     || format!("({source} : {target})"),
@@ -914,7 +917,7 @@ where
                 );
                 self.write_attribute(&mut output, "\t\t", "label", &Attribute::from(label))?;
             }
-            if self.is_parameter(GmlParameter::ExportEdgeWeights) && graph.graph_type().weighted {
+            if writes_weight {
                 writeln!(
                     output,
                     "\t\tweight {}",
@@ -927,7 +930,7 @@ where
                         return Err(IoError::Export(format!("GML edge key {key} is reserved")));
                     }
                     if (key == "label" && self.is_parameter(GmlParameter::ExportEdgeLabels))
-                        || (key == "weight" && self.is_parameter(GmlParameter::ExportEdgeWeights))
+                        || (key == "weight" && writes_weight)
                     {
                         continue;
                     }
