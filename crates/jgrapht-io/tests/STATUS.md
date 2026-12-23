@@ -46,8 +46,10 @@ Java classes on the same input; the rest by reading the Java sources.
   and so are identifiers that are keywords, which Java writes unquoted and cannot read.
 - GML, JSON and DOT input nested deeper than `MAX_NESTING_DEPTH` is an error; Java throws a
   `StackOverflowError` at a depth that depends on the stack.
+- `GraphMlExporter` keeps attributes of the graph, the vertices and the edges that share a name; Java
+  keeps only the last one registered and drops the values of the others.
 - The attribute-aware factories of the GML, GraphML and GEXF importers, the graph attribute
   consumers of GML and JSON, `read_header` and `quote_id` have no Java counterpart.
 
-Current Rust integration tests: 383, including injected reader/writer failures, importer reuse and
+Current Rust integration tests: 386, including injected reader/writer failures, importer reuse and
 direct shared-layer parity coverage. All planned formats and the shared layer are complete.

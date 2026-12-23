@@ -5,6 +5,14 @@ All notable changes to jgrapht-rs are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Both crates, `jgrapht` and `jgrapht-io`, share one
 version.
 
+## [Unreleased]
+
+### Fixed
+
+- GraphML export silently dropped attributes when the graph, the vertices and the edges had one with
+  the same name: `GraphMlExporter::register_attribute` kept only the last registration of a name, as
+  JGraphT does. It now keeps one for each of them. `unregister_attribute` removes all of them.
+
 ## [1.2.0] - 2026-12-23
 
 Importers and exporters of `jgrapht-io`: files that survive a round trip, one callback API for all

@@ -647,7 +647,8 @@ pub struct GraphMlExporter<V, E> {
     vertex_label_attribute: String,
     edge_label_attribute: String,
     edge_weight_attribute: String,
-    registered_attributes: IndexMap<String, RegisteredAttribute>,
+    /// At most one entry applies to a component for each name.
+    registered_attributes: Vec<RegisteredAttribute>,
     next_attribute: usize,
 }
 
@@ -665,6 +666,10 @@ pub enum AttributeCategory {
     All,
 }
 impl AttributeCategory {
+    /// Whether some component has attributes of both categories.
+    fn overlaps(self, other: Self) -> bool {
+        self == other || self == Self::All || other == Self::All
+    }
     const fn as_str(self) -> &'static str {
         match self {
             Self::Graph => "graph",
@@ -676,6 +681,7 @@ impl AttributeCategory {
 }
 #[derive(Debug, Clone)]
 struct RegisteredAttribute {
+    name: String,
     key: String,
     category: AttributeCategory,
     kind: AttributeType,
@@ -697,7 +703,7 @@ where
             vertex_label_attribute: "VertexLabel".into(),
             edge_label_attribute: "EdgeLabel".into(),
             edge_weight_attribute: "weight".into(),
-            registered_attributes: IndexMap::new(),
+            registered_attributes: Vec::new(),
             next_attribute: 0,
         }
     }
@@ -788,7 +794,7 @@ where
         Ok(())
     }
     fn ensure_not_registered(&self, name: &str) -> Result<()> {
-        if self.registered_attributes.contains_key(name) {
+        if self.registered_attributes.iter().any(|a| a.name == name) {
             Err(IoError::Export(format!(
                 "GraphML attribute {name:?} is already registered"
             )))
@@ -807,6 +813,11 @@ where
     /// its GraphML `attr.type`, and `default` suppresses values equal to that
     /// default. Registering a reserved label or weight name returns an error.
     ///
+    /// The graph, the vertices and the edges can each have an attribute with the same name.
+    /// Registering a name again replaces its definition for the components of `category` only:
+    /// after [`AttributeCategory::All`] and then [`AttributeCategory::Node`], the graph and the
+    /// edges keep the first definition.
+    ///
     /// # Errors
     ///
     /// Returns an [`IoError`] if reading or writing fails, if the input is malformed, or if a user callback fails.
@@ -823,20 +834,49 @@ where
                 "reserved GraphML attribute {name:?}"
             )));
         }
-        let key = format!("key{}", self.next_attribute);
-        self.next_attribute += 1;
-        self.registered_attributes.insert(
-            name,
-            RegisteredAttribute {
-                key,
-                category,
-                kind,
-                default,
-            },
-        );
+        let overlaps = |a: &RegisteredAttribute| a.name == name && a.category.overlaps(category);
+        let position = self
+            .registered_attributes
+            .iter()
+            .position(overlaps)
+            .unwrap_or(self.registered_attributes.len());
+        // A more specific definition leaves the other components of a general one as they are.
+        let general = self
+            .registered_attributes
+            .get(position)
+            .filter(|a| a.category == AttributeCategory::All && category != a.category)
+            .cloned();
+        self.registered_attributes.retain(|a| !overlaps(a));
+
+        let mut definitions = vec![(category, kind, default)];
+        if let Some(general) = general {
+            for other in [
+                AttributeCategory::Graph,
+                AttributeCategory::Node,
+                AttributeCategory::Edge,
+            ] {
+                if other != category {
+                    definitions.push((other, general.kind, general.default.clone()));
+                }
+            }
+        }
+        for (offset, (category, kind, default)) in definitions.into_iter().enumerate() {
+            let key = format!("key{}", self.next_attribute);
+            self.next_attribute += 1;
+            self.registered_attributes.insert(
+                position + offset,
+                RegisteredAttribute {
+                    name: name.clone(),
+                    key,
+                    category,
+                    kind,
+                    default,
+                },
+            );
+        }
         Ok(())
     }
-    /// Unregisters an exported attribute.
+    /// Unregisters an exported attribute, for the graph, the vertices and the edges.
     ///
     /// Removing a name which was not registered is a no-op. Reserved label and
     /// weight names cannot be unregistered.
@@ -850,7 +890,7 @@ where
                 "reserved GraphML attribute {name:?}"
             )));
         }
-        self.registered_attributes.shift_remove(name);
+        self.registered_attributes.retain(|a| a.name != name);
         Ok(())
     }
 }
@@ -905,12 +945,12 @@ where
                 Some("1.0"),
             )?;
         }
-        for (name, details) in &self.registered_attributes {
+        for details in &self.registered_attributes {
             write_key(
                 &mut output,
                 &details.key,
                 details.category.as_str(),
-                name,
+                &details.name,
                 details.kind,
                 details.default.as_deref(),
             )?;
@@ -1050,14 +1090,14 @@ fn write_key<W: Write>(
 fn collect_registered(
     data: &mut Vec<(String, String)>,
     attrs: &AttributeMap,
-    registered: &IndexMap<String, RegisteredAttribute>,
+    registered: &[RegisteredAttribute],
     category: AttributeCategory,
 ) {
-    for (name, details) in registered {
-        if !matches!(details.category, AttributeCategory::All) && details.category != category {
+    for details in registered {
+        if !details.category.overlaps(category) {
             continue;
         }
-        if let Some(value) = attrs.get(name)
+        if let Some(value) = attrs.get(&details.name)
             && details.default.as_deref() != Some(value.value())
         {
             data.push((details.key.clone(), value.value().to_owned()));

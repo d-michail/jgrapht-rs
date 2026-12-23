@@ -272,9 +272,11 @@ fn export_graphml(sample: &Sample<String>) -> String {
     let mut exporter = GraphMlExporter::with_vertex_id_provider(String::clone);
     exporter.set_export_edge_weights(true);
     for key in KEYS {
-        exporter
-            .register_attribute(key, AttributeCategory::All, AttributeType::String, None)
-            .unwrap();
+        for category in [AttributeCategory::Node, AttributeCategory::Edge] {
+            exporter
+                .register_attribute(key, category, AttributeType::String, None)
+                .unwrap();
+        }
     }
     provide!(exporter, sample, graph);
     exporter.export_to_string(&graph).unwrap()
