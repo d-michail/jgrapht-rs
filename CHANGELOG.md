@@ -5,7 +5,7 @@ All notable changes to jgrapht-rs are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Both crates, `jgrapht` and `jgrapht-io`, share one
 version.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-26
 
 Exact Blossom V matchings with integer weights, and more cases in which `jgrapht-io` lost data
 without an error or wrote files that cannot be read.
