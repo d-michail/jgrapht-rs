@@ -127,18 +127,15 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedMatching<'g, G> {
             augmented.add_vertex(vertex);
         }
 
+        let position: std::collections::HashMap<&G::Vertex, usize> = vertices
+            .iter()
+            .enumerate()
+            .map(|(index, vertex)| (vertex, index))
+            .collect();
         let endpoint = |edge: &G::Edge| {
             let source = self.graph.edge_source(edge).expect("edge source");
             let target = self.graph.edge_target(edge).expect("edge target");
-            let source = vertices
-                .iter()
-                .position(|vertex| vertex == source)
-                .expect("source vertex");
-            let target = vertices
-                .iter()
-                .position(|vertex| vertex == target)
-                .expect("target vertex");
-            (source, target)
+            (position[source], position[target])
         };
 
         let mut next_edge = 0;
