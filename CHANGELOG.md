@@ -5,6 +5,14 @@ All notable changes to jgrapht-rs are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Both crates, `jgrapht` and `jgrapht-io`, share one
 version.
 
+## [Unreleased]
+
+### Added
+
+- `KolmogorovWeightedMatching::dual_solution` returns a `WeightedMatchingDualSolution`: values for
+  the vertices and for blossoms that prove that a matching of maximum or minimum weight, not only a
+  perfect one, is optimal. With integer weights the proof is exact.
+
 ## [1.3.0] - 2026-12-26
 
 Exact Blossom V matchings with integer weights, and more cases in which `jgrapht-io` lost data

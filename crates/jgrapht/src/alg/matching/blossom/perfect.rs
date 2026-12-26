@@ -378,6 +378,17 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
             .state
             .as_ref()
             .ok_or(crate::GraphError::Internal("the computed state is missing"))?;
+        Ok(BlossomVDualSolution {
+            graph: self.graph,
+            dual_variables: Self::dual_variables(state, self.objective_sense),
+        })
+    }
+
+    /// The non-zero dual variables of a finished run.
+    pub(super) fn dual_variables(
+        state: &BlossomVState<G, N>,
+        objective_sense: ObjectiveSense,
+    ) -> IndexMap<HashableSet<G::Vertex>, N> {
         let mut blossom_members: HashMap<NodeId, HashableSet<G::Vertex>> = HashMap::new();
         for node in 0..state.node_num {
             // The parent link of an outer node is stale: it leads to a blossom which was expanded.
@@ -393,7 +404,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
             }
         }
 
-        let maximize = self.objective_sense == ObjectiveSense::Maximize;
+        let maximize = objective_sense == ObjectiveSense::Maximize;
         let sign = |value: N| if maximize { -value } else { value };
         let shift = state.min_edge_weight.half();
         let mut dual_variables = IndexMap::new();
@@ -414,10 +425,12 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
                 dual_variables.insert(members, dual);
             }
         }
-        Ok(BlossomVDualSolution {
-            graph: self.graph,
-            dual_variables,
-        })
+        dual_variables
+    }
+
+    /// The state of the finished run, or `None` before it.
+    pub(super) fn into_state(self) -> Option<BlossomVState<G, N>> {
+        self.state
     }
 
     fn compute(&mut self) -> Result<()> {

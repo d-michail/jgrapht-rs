@@ -25,7 +25,7 @@ mod state;
 #[allow(dead_code)]
 mod types;
 
-pub use matching::KolmogorovWeightedMatching;
+pub use matching::{KolmogorovWeightedMatching, WeightedMatchingDualSolution};
 pub use number::BlossomNumber;
 pub use options::{BlossomVOptions, DualUpdateStrategy, InitializationType, ObjectiveSense};
 pub use perfect::{

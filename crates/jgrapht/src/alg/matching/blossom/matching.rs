@@ -13,14 +13,66 @@
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
 use super::perfect::check_weight_count;
+use super::state::BlossomVState;
 use super::{BlossomNumber, BlossomVOptions, KolmogorovWeightedPerfectMatching, ObjectiveSense};
 use crate::GraphType;
 use crate::alg::matching::{Matching, MatchingAlgorithm};
 use crate::error::{GraphError, Result};
 use crate::graph::UndirectedGraph;
 use crate::graph::{BaseGraph, Graph, GraphExt, GraphMut, UGraph, Undirected};
-use indexmap::IndexSet;
+use crate::util::HashableSet;
+use indexmap::{IndexMap, IndexSet};
 use std::borrow::Borrow;
+use std::collections::BTreeMap;
+use std::hash::Hash;
+
+/// The graph of the reduction, with numbered vertices and edges.
+type Augmented = UGraph<usize, usize>;
+
+/// An optimal solution of the dual linear program of the weighted matching problem, which proves that
+/// a matching is optimal.
+///
+/// It has a value $u_v$ for every vertex $v$ and a value $z_B$ for some sets $B$ of an odd number of
+/// vertices, at least 3, the blossoms. With the factor $k$ of [`Self::scale`] and the weights $w$,
+/// the following holds for a matching of **maximum** weight:
+///
+/// - $u_v \ge 0$ and $z_B > 0$;
+/// - $u_a + u_b + \sum_{B \ni a, b} z_B \ge k \cdot w_e$ for every edge $e = \{a, b\}$ that is not a
+///   loop, with equality for the edges of the matching;
+/// - $u_v = 0$ for every vertex that is not matched;
+/// - the matching has $(|B| - 1) / 2$ edges with both ends in $B$, for every blossom $B$.
+///
+/// So $k$ times the weight of the matching is $\sum_v u_v + \sum_B z_B (|B| - 1) / 2$, and no matching
+/// has a larger weight. For a matching of **minimum** weight, all the signs and inequalities are the
+/// other way round.
+///
+/// Note that the blossoms count the edges inside of them. In [`BlossomVDualSolution`], for perfect
+/// matchings, the odd sets count the edges that leave them.
+///
+/// [`BlossomVDualSolution`]: super::BlossomVDualSolution
+#[derive(Debug, Clone)]
+pub struct WeightedMatchingDualSolution<V: Eq + Hash, N: BlossomNumber = f64> {
+    vertex_duals: IndexMap<V, N>,
+    blossom_duals: IndexMap<HashableSet<V>, N>,
+}
+
+impl<V: Eq + Hash, N: BlossomNumber> WeightedMatchingDualSolution<V, N> {
+    /// The non-zero values of the vertices, in the order of the graph.
+    pub fn vertex_duals(&self) -> &IndexMap<V, N> {
+        &self.vertex_duals
+    }
+
+    /// The blossoms and their values, which are not zero.
+    pub fn blossom_duals(&self) -> &IndexMap<HashableSet<V>, N> {
+        &self.blossom_duals
+    }
+
+    /// The factor of the weights to which the values belong: 1 for `f64`, and 4 for the integers,
+    /// where the values for the weights themselves can be fractions.
+    pub const fn scale(&self) -> u32 {
+        if N::DOUBLES_WEIGHTS { 4 } else { 1 }
+    }
+}
 
 /// This class computes weighted matchings in general graphs. Depending on the constructor parameter
 /// the weight of the resulting matching is maximized or minimized. If maximum of minimum weight
@@ -42,6 +94,7 @@ pub struct KolmogorovWeightedMatching<'g, G: Graph, N: BlossomNumber = f64> {
     matching: Option<Matching<G::Vertex, G::Edge>>,
     exact_weight: Option<N>,
     error: Option<N>,
+    state: Option<BlossomVState<Augmented, N>>,
 }
 
 impl<'g, G: UndirectedGraph> KolmogorovWeightedMatching<'g, G, f64> {
@@ -143,6 +196,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G,
             matching: None,
             exact_weight: None,
             error: None,
+            state: None,
         }
     }
 
@@ -187,7 +241,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G,
         let original_edges: Vec<_> = self.graph.edges_cloned().collect();
         let n = vertices.len();
         let graph_type = GraphType::multigraph();
-        let mut augmented: UGraph<usize, usize> =
+        let mut augmented: Augmented =
             BaseGraph::<usize, usize, Undirected>::without_edge_factory(graph_type);
         for vertex in 0..2 * n {
             augmented.add_vertex(vertex);
@@ -252,7 +306,105 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G,
         self.matching = Some(Matching::new(self.graph, edges, weight.to_f64()));
         self.exact_weight = Some(weight);
         self.error = Some(error);
+        self.state = perfect.into_state();
         Ok(())
+    }
+
+    /// Returns a dual solution that proves that the computed matching is optimal.
+    ///
+    /// It is made from the dual solution of the perfect matching problem on two copies of the graph.
+    ///
+    /// # Errors
+    ///
+    /// Errors of the graph operations it performs are propagated.
+    pub fn dual_solution(&mut self) -> Result<WeightedMatchingDualSolution<G::Vertex, N>> {
+        self.compute()?;
+        let state = self
+            .state
+            .as_ref()
+            .ok_or(GraphError::Internal("the computed state is missing"))?;
+        let reduced = KolmogorovWeightedPerfectMatching::<Augmented, N>::dual_variables(
+            state,
+            self.objective_sense,
+        );
+        let vertices: Vec<_> = self.graph.vertices_cloned().collect();
+        let n = vertices.len();
+        let maximize = self.objective_sense == ObjectiveSense::Maximize;
+        let sign = |value: N| if maximize { value } else { -value };
+
+        // Everything is for the maximum here. The reduced solution has a value `y` for the vertices
+        // `v` and `n + v` of the two copies, and `-k` with `k > 0` for odd sets `S`:
+        //
+        //     y(a) + y(b) - (sum of k(S) over the sets S that {a, b} leaves) >= w(a, b).
+        //
+        // Let `A` and `B` be the vertices of the two copies in `S`. One of `A - B` and `B - A` is
+        // odd; call it `T`. If the constraints of the two copies of an edge, or the constraint of a
+        // link between the copies of a vertex, count `T` in one copy instead of `S`, they stay
+        // satisfied: an edge leaves `A - B` and `B - A` together at most as often as `A` and `B`, and
+        // the link of a vertex of `T` leaves `S`. The value of the solution does not change either.
+        // So with the sum `Y` of the two values of a vertex
+        //
+        //     Y(a) + Y(b) - (sum of k(S) over the sets T that {a, b} leaves) >= 2 w(a, b),
+        //     u(v) := Y(v) - (sum of k(S) over the sets T with v) >= 0,
+        //
+        // and the first line is `u(a) + u(b) + (sum of 2 k(S) over the sets T with a and b)`.
+        let mut vertex_values = vec![N::zero(); n];
+        let mut blossoms: BTreeMap<Vec<usize>, N> = BTreeMap::new();
+        for (set, &dual) in &reduced {
+            let dual = sign(dual);
+            if set.len() == 1 {
+                for &vertex in set.iter() {
+                    vertex_values[vertex % n] += dual;
+                }
+                continue;
+            }
+            let part = |copy: usize| -> Vec<usize> {
+                let mut part: Vec<_> = set
+                    .iter()
+                    .filter(|&&vertex| {
+                        vertex / n == copy && !set.contains(&((vertex + n) % (2 * n)))
+                    })
+                    .map(|&vertex| vertex % n)
+                    .collect();
+                part.sort_unstable();
+                part
+            };
+            let first = part(0);
+            let odd = if first.len() % 2 == 1 { first } else { part(1) };
+            for &vertex in &odd {
+                vertex_values[vertex] += dual;
+            }
+            // No edge has both ends in a single vertex.
+            if odd.len() > 1 {
+                *blossoms.entry(odd).or_insert_with(N::zero) -= dual.double();
+            }
+        }
+
+        // These are the values for twice the weights of the reduced problem.
+        let finish = |value: N| {
+            sign(if N::DOUBLES_WEIGHTS {
+                value
+            } else {
+                value.half()
+            })
+        };
+        let is_non_zero = |value: &N| value.abs() > N::epsilon();
+        Ok(WeightedMatchingDualSolution {
+            blossom_duals: blossoms
+                .into_iter()
+                .map(|(set, value)| {
+                    let members = set.into_iter().map(|vertex| vertices[vertex].clone());
+                    (members.collect(), finish(value))
+                })
+                .filter(|(_, value)| is_non_zero(value))
+                .collect(),
+            vertex_duals: vertices
+                .iter()
+                .cloned()
+                .zip(vertex_values.into_iter().map(finish))
+                .filter(|(_, value)| is_non_zero(value))
+                .collect(),
+        })
     }
 }
 

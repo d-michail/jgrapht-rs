@@ -292,6 +292,154 @@ fn general_matching_agrees_with_brute_force() {
     }
 }
 
+/// Checks the general matching and every condition of its dual solution, with the tolerance `eps`.
+fn assert_general_certified<N: BlossomNumber>(
+    instance: &Instance,
+    weights: &[i64],
+    sense: ObjectiveSense,
+    algorithm: &mut KolmogorovWeightedMatching<'_, UGraph<usize, usize>, N>,
+    exact: impl Fn(N) -> i128,
+) {
+    let sign = if sense == ObjectiveSense::Maximize {
+        1
+    } else {
+        -1
+    };
+    let matching = algorithm.matching().unwrap();
+    let solution = algorithm.dual_solution().unwrap();
+    let scale = sign * i128::from(solution.scale());
+    let n = instance.graph.vertex_count();
+
+    let mut free = vec![true; n];
+    for &edge in matching.edges() {
+        let (source, target) = instance.ends[edge];
+        assert!(std::mem::take(&mut free[source]) && std::mem::take(&mut free[target]));
+    }
+    let mut value = vec![0; n];
+    for (&vertex, &dual) in solution.vertex_duals() {
+        value[vertex] = sign * exact(dual);
+        assert!(value[vertex] > 0 && !free[vertex]);
+    }
+    let blossoms: Vec<_> = solution
+        .blossom_duals()
+        .iter()
+        .map(|(set, &dual)| (set, sign * exact(dual)))
+        .collect();
+    let mut objective: i128 = value.iter().sum();
+    for (set, dual) in &blossoms {
+        assert!(set.len() >= 3 && set.len() % 2 == 1 && *dual > 0);
+        let inside = |&&edge: &&usize| {
+            set.contains(&instance.ends[edge].0) && set.contains(&instance.ends[edge].1)
+        };
+        assert_eq!(
+            matching.edges().iter().filter(inside).count(),
+            set.len() / 2
+        );
+        objective += dual * (set.len() / 2) as i128;
+    }
+    for (edge, &(source, target)) in instance.ends.iter().enumerate() {
+        if source == target {
+            continue;
+        }
+        let covered: i128 = value[source]
+            + value[target]
+            + blossoms
+                .iter()
+                .filter(|(set, _)| set.contains(&source) && set.contains(&target))
+                .map(|(_, dual)| dual)
+                .sum::<i128>();
+        let slack = covered - scale * i128::from(weights[edge]);
+        assert!(slack >= 0, "edge {edge} has slack {slack}");
+        assert!(slack == 0 || !matching.edges().contains(&edge));
+    }
+    let total: i128 = matching
+        .edges()
+        .iter()
+        .map(|&e| i128::from(weights[e]))
+        .sum();
+    assert_eq!(objective, scale * total, "strong duality");
+}
+
+#[test]
+fn general_matchings_are_certified() {
+    let mut rng = StdRng::seed_from_u64(5);
+    let mut blossoms = 0;
+    for round in 0..500 {
+        let n = if round < 400 {
+            rng.random_range(0..10usize)
+        } else {
+            rng.random_range(20..50)
+        };
+        let m = if n == 0 {
+            0
+        } else {
+            rng.random_range(0..4 * n)
+        };
+        let instance = random_instance(&mut rng, n, m);
+        let weights = random_weights(&mut rng, m, i64::MAX / 128 / n.max(1) as i64);
+        let small = weights.iter().all(|weight| weight.abs() <= 1000);
+        let graph = &instance.graph;
+        for sense in SENSES {
+            for options in BlossomVOptions::all_options() {
+                let mut narrow = KolmogorovWeightedMatching::with_weights(
+                    graph,
+                    weights.clone(),
+                    options,
+                    sense,
+                )
+                .unwrap();
+                assert_general_certified(&instance, &weights, sense, &mut narrow, i128::from);
+                blossoms += narrow.dual_solution().unwrap().blossom_duals().len();
+
+                let wide = weights.iter().map(|&weight| i128::from(weight)).collect();
+                let mut wide =
+                    KolmogorovWeightedMatching::with_weights(graph, wide, options, sense).unwrap();
+                assert_general_certified(&instance, &weights, sense, &mut wide, |dual| dual);
+
+                if small {
+                    // For small integer weights an `f64` run makes no rounding errors: its values
+                    // are halved a few times, so they are multiples of a power of two.
+                    const UNIT: i64 = 1 << 32;
+                    let floats = weights.iter().map(|&weight| weight as f64).collect();
+                    let scaled: Vec<_> = weights.iter().map(|&weight| weight * UNIT).collect();
+                    let mut float =
+                        KolmogorovWeightedMatching::with_weights(graph, floats, options, sense)
+                            .unwrap();
+                    assert_general_certified(&instance, &scaled, sense, &mut float, |dual: f64| {
+                        let dual = dual * UNIT as f64;
+                        assert_eq!(dual.fract(), 0.0);
+                        dual as i128
+                    });
+                }
+            }
+        }
+    }
+    assert!(blossoms > 1000, "only {blossoms} blossoms");
+}
+
+#[test]
+fn dual_solution_of_a_triangle() {
+    // The blossom is needed: without it the vertices would prove no less than 3/2 of the weight.
+    let instance = instance(3, vec![(0, 1), (1, 2), (2, 0)]);
+    for (sense, weight) in [
+        (ObjectiveSense::Maximize, 5_i64),
+        (ObjectiveSense::Minimize, -5),
+    ] {
+        let mut algorithm = KolmogorovWeightedMatching::with_weights(
+            &instance.graph,
+            vec![weight; 3],
+            BlossomVOptions::default(),
+            sense,
+        )
+        .unwrap();
+        let solution = algorithm.dual_solution().unwrap();
+        assert_eq!(solution.scale(), 4);
+        assert!(solution.vertex_duals().is_empty());
+        let (set, &dual) = solution.blossom_duals().first().unwrap();
+        assert_eq!((set.len(), dual), (3, 4 * weight));
+    }
+}
+
 #[test]
 fn differences_below_the_f64_resolution_matter() {
     // A 4-cycle whose two perfect matchings differ by one.
