@@ -5,7 +5,7 @@ All notable changes to jgrapht-rs are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Both crates, `jgrapht` and `jgrapht-io`, share one
 version.
 
-## [Unreleased]
+## [1.3.1] - 2026-12-27
 
 ### Added
 
