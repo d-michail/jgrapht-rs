@@ -16,20 +16,23 @@
 
 use super::{BLOSSOM_V_EPSILON, BLOSSOM_V_INFINITY};
 use crate::error::{GraphError, Result, WeightProblem};
+use dashu_int::IBig;
 use std::cmp::Ordering;
 use std::fmt::Debug;
 use std::ops::{Add, AddAssign, Neg, Sub, SubAssign};
 
-/// A number type Blossom V can run on: `f64`, or a signed integer for exact computations.
+/// A number type Blossom V can run on: `f64`, or a signed integer for exact computations, which is
+/// `i64`, `i128` or the arbitrarily large [`IBig`].
 ///
 /// With an integer type the algorithm runs on doubled weights, because the dual variables of a
 /// matching with integer weights are half-integral. All slacks and duals are then integers and no
 /// tolerance is involved. The duals of such a run are therefore reported in doubled units too, see
 /// [`BlossomNumber::DOUBLES_WEIGHTS`]. For a graph with `n` vertices the absolute value of every
 /// weight may be at most `MAX / (64 n)`, where `MAX` is the maximum of the type; larger weights are
-/// rejected, because an intermediate value could overflow.
+/// rejected, because an intermediate value could overflow. An [`IBig`] has no such limit, but its
+/// computations are slower.
 pub trait BlossomNumber:
-    Copy
+    Clone
     + Debug
     + PartialOrd
     + Add<Output = Self>
@@ -45,11 +48,9 @@ pub trait BlossomNumber:
     /// The additive identity.
     fn zero() -> Self;
 
-    /// The value standing for an unbounded dual change.
-    fn infinity() -> Self;
-
-    /// A dual change above which the instance has no perfect matching.
-    fn no_matching_threshold() -> Self;
+    /// The limits of a run on a graph with `vertex_count` vertices and these weights, which are not
+    /// doubled yet.
+    fn limits(weights: &[Self], vertex_count: usize) -> BlossomLimits<Self>;
 
     /// The smallest dual change which counts as progress: a tolerance for `f64`, zero for integers.
     fn epsilon() -> Self;
@@ -88,6 +89,16 @@ pub trait BlossomNumber:
     fn to_f64(self) -> f64;
 }
 
+/// The values with which a run of Blossom V recognizes that a dual change is unbounded.
+#[derive(Debug, Clone)]
+pub struct BlossomLimits<N> {
+    /// The value standing for an unbounded dual change. It is even for integers.
+    pub(crate) infinity: N,
+    /// A dual change above which the instance has no perfect matching. It is less than half of
+    /// `infinity`, because the algorithm compares that half too.
+    pub(crate) no_matching_threshold: N,
+}
+
 mod sealed {
     pub trait Sealed {}
 }
@@ -101,12 +112,11 @@ impl BlossomNumber for f64 {
         0.0
     }
 
-    fn infinity() -> Self {
-        BLOSSOM_V_INFINITY
-    }
-
-    fn no_matching_threshold() -> Self {
-        1e10
+    fn limits(_weights: &[Self], _vertex_count: usize) -> BlossomLimits<Self> {
+        BlossomLimits {
+            infinity: BLOSSOM_V_INFINITY,
+            no_matching_threshold: 1e10,
+        }
     }
 
     fn epsilon() -> Self {
@@ -161,14 +171,12 @@ macro_rules! integer_number {
                 0
             }
 
-            fn infinity() -> Self {
-                // Even, because the algorithm halves it.
-                <$t>::MAX / 4 - 1
-            }
-
-            fn no_matching_threshold() -> Self {
-                // Well below half of `infinity`, because the algorithm compares that half too.
-                <$t>::MAX / 16
+            fn limits(_weights: &[Self], _vertex_count: usize) -> BlossomLimits<Self> {
+                BlossomLimits {
+                    // Even, because the algorithm halves it.
+                    infinity: <$t>::MAX / 4 - 1,
+                    no_matching_threshold: <$t>::MAX / 16,
+                }
             }
 
             fn epsilon() -> Self {
@@ -221,8 +229,66 @@ macro_rules! integer_number {
 
 integer_number!(i64, i128);
 
+impl sealed::Sealed for IBig {}
+
+impl BlossomNumber for IBig {
+    const DOUBLES_WEIGHTS: bool = true;
+
+    fn zero() -> Self {
+        Self::ZERO
+    }
+
+    fn limits(weights: &[Self], vertex_count: usize) -> BlossomLimits<Self> {
+        // As in `check_weights` of the other integers, a dual is at most `4 n max |w|`. This leaves
+        // a factor of 4, and the 1 keeps the limits apart if all the weights are zero.
+        let heaviest = weights.iter().map(|w| w.clone().abs()).max();
+        let heaviest = heaviest.unwrap_or(Self::ZERO) + Self::ONE;
+        let no_matching_threshold = heaviest * Self::from(vertex_count.max(1)) * Self::from(16);
+        BlossomLimits {
+            infinity: &no_matching_threshold * Self::from(4),
+            no_matching_threshold,
+        }
+    }
+
+    fn epsilon() -> Self {
+        Self::ZERO
+    }
+
+    fn double(self) -> Self {
+        self << 1
+    }
+
+    fn half(self) -> Self {
+        debug_assert!(
+            (&self & Self::ONE) == Self::ZERO,
+            "an odd slack breaks the integrality of Blossom V"
+        );
+        self >> 1
+    }
+
+    fn half_floor(self) -> Self {
+        self >> 1
+    }
+
+    fn abs(self) -> Self {
+        dashu_int::ops::Abs::abs(self)
+    }
+
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        self.cmp(other)
+    }
+
+    fn check_weights(_weights: &[Self], _vertex_count: usize) -> Result<()> {
+        Ok(())
+    }
+
+    fn to_f64(self) -> f64 {
+        IBig::to_f64(&self).value()
+    }
+}
+
 /// A heap key ordered by [`BlossomNumber::total_cmp`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Key<N>(pub(crate) N);
 
 impl<N: BlossomNumber> PartialEq for Key<N> {
@@ -249,16 +315,34 @@ impl<N: BlossomNumber> Ord for Key<N> {
 mod tests {
     use super::*;
 
-    fn check<N: BlossomNumber>() {
+    fn check<N: BlossomNumber>(weights: &[N], vertex_count: usize) {
         // Otherwise the algorithm does not notice that an instance has no perfect matching.
-        assert!(N::infinity().half() > N::no_matching_threshold());
-        assert!(N::infinity() - N::no_matching_threshold() > N::no_matching_threshold());
+        let limits = N::limits(weights, vertex_count);
+        let (infinity, threshold) = (limits.infinity, limits.no_matching_threshold);
+        assert!(infinity.clone().half() > threshold);
+        assert!(infinity - threshold.clone() > threshold);
+        // Nor must it take a dual of a small instance for an unbounded one.
+        for weight in weights {
+            assert!(weight.clone().abs().double().double() <= threshold);
+        }
     }
 
     #[test]
     fn half_of_infinity_is_above_the_threshold() {
-        check::<f64>();
-        check::<i64>();
-        check::<i128>();
+        check::<f64>(&[0.0, -3.0], 2);
+        check::<i64>(&[0, -3], 2);
+        check::<i128>(&[0, -3], 2);
+        check::<IBig>(&[], 0);
+        check::<IBig>(&[IBig::ZERO], 1);
+        check::<IBig>(&[IBig::from(-3), IBig::ONE << 500], 2);
+    }
+
+    #[test]
+    fn halves_of_negative_numbers_are_rounded_down() {
+        for value in -5..=5_i64 {
+            let big = IBig::from(value);
+            assert_eq!(big.clone().half_floor(), IBig::from(value.half_floor()));
+            assert_eq!(big.double().half(), IBig::from(value));
+        }
     }
 }

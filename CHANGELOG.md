@@ -5,6 +5,19 @@ All notable changes to jgrapht-rs are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Both crates, `jgrapht` and `jgrapht-io`, share one
 version.
 
+## [Unreleased]
+
+### Added
+
+- Blossom V runs with weights of any size: `BlossomNumber` is implemented for `dashu_int::IBig`,
+  for perfect and other matchings, with exact dual solutions.
+
+### Changed
+
+- `BlossomNumber` requires `Clone` instead of `Copy`, and its methods `infinity` and
+  `no_matching_threshold` are replaced by `limits`, which depends on the weights. This only affects
+  code that is generic over `BlossomNumber`; add a `Copy` bound there if you need it.
+
 ## [1.3.1] - 2026-12-27
 
 ### Added

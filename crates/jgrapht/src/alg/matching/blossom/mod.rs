@@ -26,7 +26,7 @@ mod state;
 mod types;
 
 pub use matching::{KolmogorovWeightedMatching, WeightedMatchingDualSolution};
-pub use number::BlossomNumber;
+pub use number::{BlossomLimits, BlossomNumber};
 pub use options::{BlossomVOptions, DualUpdateStrategy, InitializationType, ObjectiveSense};
 pub use perfect::{
     BLOSSOM_V_EPSILON, BLOSSOM_V_INFINITY, BlossomVDualSolution, KolmogorovWeightedPerfectMatching,

@@ -200,7 +200,7 @@ impl BlossomVPrimalUpdater {
         state.arena.nodes[blossom].is_blossom = true;
         state.arena.nodes[blossom].is_outer = true;
         state.arena.nodes[blossom].is_tree_root = state.arena.nodes[blossom_root].is_tree_root;
-        state.arena.nodes[blossom].dual = -state.arena.trees[tree].eps;
+        state.arena.nodes[blossom].dual = -state.arena.trees[tree].eps.clone();
         if state.arena.nodes[blossom].is_tree_root {
             state.arena.trees[tree].root = blossom;
         } else {
@@ -268,7 +268,7 @@ impl BlossomVPrimalUpdater {
     ) {
         let start = Instant::now();
         let tree = state.arena.nodes[blossom].tree.expect("blossom tree");
-        let eps = state.arena.trees[tree].eps;
+        let eps = state.arena.trees[tree].eps.clone();
         state.arena.nodes[blossom].dual -= eps;
         Self::remove_tree_minus_blossom(&mut state.arena, tree, blossom);
 
@@ -472,19 +472,19 @@ impl BlossomVPrimalUpdater {
         plus: NodeId,
     ) -> Option<EdgeId> {
         let tree = state.arena.nodes[plus].tree.expect("plus node tree");
-        let eps = state.arena.trees[tree].eps;
-        state.arena.nodes[plus].dual -= eps;
+        let eps = state.arena.trees[tree].eps.clone();
+        state.arena.nodes[plus].dual -= eps.clone();
         let mut augment_edge = None;
         for (edge, dir) in state.arena.incident_edges(plus) {
             let opposite = state.arena.edges[edge].head[dir].expect("opposite endpoint");
             if state.arena.nodes[opposite].is_marked && state.arena.nodes[opposite].is_plus() {
                 if !state.arena.nodes[opposite].is_processed {
-                    state.arena.edges[edge].slack += eps.double();
+                    state.arena.edges[edge].slack += eps.clone().double();
                 }
             } else if !state.arena.nodes[opposite].is_marked {
-                state.arena.edges[edge].slack += eps.double();
+                state.arena.edges[edge].slack += eps.clone().double();
             } else if !state.arena.nodes[opposite].is_minus() {
-                state.arena.edges[edge].slack += eps;
+                state.arena.edges[edge].slack += eps.clone();
             }
 
             match state.arena.nodes[opposite].label {
@@ -507,7 +507,7 @@ impl BlossomVPrimalUpdater {
                         );
                         Self::add_tree_edge_plus_plus(&mut state.arena, tree_edge, edge);
                         if state.arena.edges[edge].slack
-                            <= eps + state.arena.trees[opposite_tree].eps
+                            <= eps.clone() + state.arena.trees[opposite_tree].eps.clone()
                         {
                             augment_edge = Some(edge);
                         }
@@ -544,15 +544,15 @@ impl BlossomVPrimalUpdater {
         minus: NodeId,
     ) {
         let tree = state.arena.nodes[minus].tree.expect("minus node tree");
-        let eps = state.arena.trees[tree].eps;
-        state.arena.nodes[minus].dual += eps;
+        let eps = state.arena.trees[tree].eps.clone();
+        state.arena.nodes[minus].dual += eps.clone();
         if state.arena.nodes[minus].is_blossom {
             state.arena.add_minus_blossom(tree, minus);
         }
         for (edge, dir) in state.arena.incident_edges(minus) {
             let opposite = state.arena.edges[edge].head[dir].expect("opposite endpoint");
             if state.arena.nodes[opposite].is_marked && !state.arena.nodes[opposite].is_plus() {
-                state.arena.edges[edge].slack -= eps;
+                state.arena.edges[edge].slack -= eps.clone();
             }
         }
     }
@@ -563,11 +563,11 @@ impl BlossomVPrimalUpdater {
         node: NodeId,
         old_tree: TreeId,
     ) {
-        let eps = state.arena.trees[old_tree].eps;
+        let eps = state.arena.trees[old_tree].eps.clone();
         for (edge, dir) in state.arena.incident_edges(node) {
             let opposite = state.arena.edges[edge].head[dir].expect("opposite endpoint");
             if !state.arena.nodes[opposite].is_marked {
-                state.arena.edges[edge].slack += eps;
+                state.arena.edges[edge].slack += eps.clone();
                 if state.arena.nodes[opposite].is_plus() {
                     let opposite_tree = state.arena.nodes[opposite].tree.expect("plus tree");
                     if opposite_tree != old_tree {
@@ -707,8 +707,8 @@ impl BlossomVPrimalUpdater {
         blossom: NodeId,
     ) -> Option<EdgeId> {
         let tree = state.arena.nodes[plus].tree.expect("plus node tree");
-        let eps = state.arena.trees[tree].eps;
-        state.arena.nodes[plus].dual += eps;
+        let eps = state.arena.trees[tree].eps.clone();
+        state.arena.nodes[plus].dual += eps.clone();
         let mut augment_edge = None;
         for (edge, dir) in state.arena.incident_edges(plus) {
             let opposite = state.arena.edges[edge].head[dir].expect("opposite endpoint");
@@ -717,10 +717,11 @@ impl BlossomVPrimalUpdater {
                 if state.arena.nodes[opposite].tree != Some(tree)
                     && state.arena.nodes[opposite].is_plus()
                     && state.arena.edges[edge].slack
-                        <= eps
+                        <= eps.clone()
                             + state.arena.trees
                                 [state.arena.nodes[opposite].tree.expect("plus node tree")]
                             .eps
+                            .clone()
                 {
                     augment_edge = Some(edge);
                 }
@@ -728,7 +729,7 @@ impl BlossomVPrimalUpdater {
                 if !state.arena.nodes[opposite].is_processed {
                     Self::remove_tree_plus_plus(&mut state.arena, tree, edge);
                 }
-                state.arena.edges[edge].slack -= eps;
+                state.arena.edges[edge].slack -= eps.clone();
             }
         }
         augment_edge
@@ -742,14 +743,14 @@ impl BlossomVPrimalUpdater {
         blossom: NodeId,
     ) {
         let tree = state.arena.nodes[minus].tree.expect("minus node tree");
-        let eps = state.arena.trees[tree].eps;
-        state.arena.nodes[minus].dual -= eps;
+        let eps = state.arena.trees[tree].eps.clone();
+        state.arena.nodes[minus].dual -= eps.clone();
         for (edge, dir) in state.arena.incident_edges(minus) {
             let opposite = state.arena.edges[edge].head[dir].expect("opposite endpoint");
             let opposite_tree = state.arena.nodes[opposite].tree;
             if !state.arena.nodes[opposite].is_marked {
                 state.arena.move_edge_tail(edge, minus, blossom);
-                state.arena.edges[edge].slack += eps.double();
+                state.arena.edges[edge].slack += eps.clone().double();
                 if opposite_tree == Some(tree) {
                     if state.arena.nodes[opposite].is_plus() {
                         state.arena.add_plus_plus_edge(tree, edge);
@@ -790,7 +791,7 @@ impl BlossomVPrimalUpdater {
                     }
                 }
             } else if state.arena.nodes[opposite].is_minus() {
-                state.arena.edges[edge].slack += eps;
+                state.arena.edges[edge].slack += eps.clone();
             }
         }
     }
@@ -875,15 +876,15 @@ impl BlossomVPrimalUpdater {
         minus: NodeId,
     ) {
         let tree = state.arena.nodes[minus].tree.expect("minus node tree");
-        let eps = state.arena.trees[tree].eps;
-        state.arena.nodes[minus].dual += eps;
+        let eps = state.arena.trees[tree].eps.clone();
+        state.arena.nodes[minus].dual += eps.clone();
         if state.arena.nodes[minus].is_blossom {
             state.arena.add_minus_blossom(tree, minus);
         }
         let matched_opposite = state.arena.node_opposite_matched(minus);
         for (edge, dir) in state.arena.incident_edges(minus) {
             let opposite = state.arena.edges[edge].head[dir].expect("opposite endpoint");
-            state.arena.edges[edge].slack -= eps;
+            state.arena.edges[edge].slack -= eps.clone();
             if state.arena.nodes[opposite].is_plus() {
                 let opposite_tree = state.arena.nodes[opposite].tree.expect("plus node tree");
                 if opposite_tree != tree {
@@ -917,12 +918,12 @@ impl BlossomVPrimalUpdater {
         immediate_augment: bool,
     ) {
         let tree = state.arena.nodes[node].tree.expect("plus node tree");
-        let eps = state.arena.trees[tree].eps;
-        state.arena.nodes[node].dual -= eps;
+        let eps = state.arena.trees[tree].eps.clone();
+        state.arena.nodes[node].dual -= eps.clone();
         let mut augment_edge = None;
         for (edge, dir) in state.arena.incident_edges(node) {
             let opposite = state.arena.edges[edge].head[dir].expect("opposite endpoint");
-            state.arena.edges[edge].slack += eps;
+            state.arena.edges[edge].slack += eps.clone();
             match state.arena.nodes[opposite].label {
                 Label::Plus => {
                     let opposite_tree = state.arena.nodes[opposite].tree.expect("plus node tree");
@@ -939,7 +940,7 @@ impl BlossomVPrimalUpdater {
                             .expect("current tree edge");
                         Self::add_tree_edge_plus_plus(&mut state.arena, tree_edge, edge);
                         if state.arena.edges[edge].slack
-                            <= eps + state.arena.trees[opposite_tree].eps
+                            <= eps.clone() + state.arena.trees[opposite_tree].eps.clone()
                         {
                             augment_edge = Some(edge);
                         }
@@ -1004,7 +1005,7 @@ impl BlossomVPrimalUpdater {
         augment_edge: EdgeId,
     ) {
         let tree = state.arena.nodes[first_node].tree.expect("augment tree");
-        let eps = state.arena.trees[tree].eps;
+        let eps = state.arena.trees[tree].eps.clone();
         let root = state.arena.trees[tree].root;
         state.arena.set_current_edges(tree);
 
@@ -1012,15 +1013,15 @@ impl BlossomVPrimalUpdater {
         for node in tree_nodes {
             if !state.arena.nodes[node].is_marked {
                 if state.arena.nodes[node].is_plus() {
-                    state.arena.nodes[node].dual += eps;
+                    state.arena.nodes[node].dual += eps.clone();
                 } else {
-                    state.arena.nodes[node].dual -= eps;
+                    state.arena.nodes[node].dual -= eps.clone();
                 }
                 for (edge, dir) in state.arena.incident_edges(node) {
                     let opposite = state.arena.edges[edge].head[dir].expect("opposite endpoint");
                     let opposite_tree = state.arena.nodes[opposite].tree;
                     if state.arena.nodes[node].is_plus() {
-                        state.arena.edges[edge].slack -= eps;
+                        state.arena.edges[edge].slack -= eps.clone();
                         if let Some(opposite_tree) = opposite_tree.filter(|&other| other != tree) {
                             if state.arena.nodes[opposite].is_plus() {
                                 let tree_edge = state.arena.trees[opposite_tree]
@@ -1042,7 +1043,7 @@ impl BlossomVPrimalUpdater {
                             }
                         }
                     } else {
-                        state.arena.edges[edge].slack += eps;
+                        state.arena.edges[edge].slack += eps.clone();
                         if let Some(opposite_tree) = opposite_tree.filter(|&other| other != tree) {
                             if state.arena.nodes[opposite].is_plus() {
                                 let tree_edge = state.arena.trees[opposite_tree]
@@ -1156,7 +1157,7 @@ impl BlossomVPrimalUpdater {
     ) {
         let handle = arena.tree_edges[tree_edge]
             .plus_plus_edges
-            .insert(Key(arena.edges[edge].slack), edge);
+            .insert(Key(arena.edges[edge].slack.clone()), edge);
         arena.edges[edge].handle = Some(handle);
     }
 
@@ -1183,7 +1184,7 @@ impl BlossomVPrimalUpdater {
         } else {
             &mut arena.tree_edges[tree_edge].plus_minus_edges_1
         };
-        arena.edges[edge].handle = Some(heap.insert(Key(arena.edges[edge].slack), edge));
+        arena.edges[edge].handle = Some(heap.insert(Key(arena.edges[edge].slack.clone()), edge));
     }
 
     fn add_tree_edge_plus_minus<N: BlossomNumber>(

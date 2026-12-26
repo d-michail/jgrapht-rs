@@ -208,6 +208,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G,
     pub fn exact_weight(&mut self) -> Result<N> {
         self.compute()?;
         self.exact_weight
+            .clone()
             .ok_or(GraphError::Internal("the computed weight is missing"))
     }
 
@@ -229,6 +230,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G,
     pub fn error(&mut self) -> Result<N> {
         self.compute()?;
         self.error
+            .clone()
             .ok_or(crate::GraphError::Internal("the computed error is missing"))
     }
 
@@ -260,13 +262,13 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G,
 
         let mut weights = Vec::with_capacity(2 * original_edges.len() + n);
         let mut next_edge = 0;
-        for (edge, &weight) in original_edges.iter().zip(&self.weights) {
+        for (edge, weight) in original_edges.iter().zip(&self.weights) {
             let (source, target) = endpoint(edge);
             if source == target {
                 continue;
             }
             augmented.add_edge_with(&source, &target, next_edge)?;
-            weights.push(weight);
+            weights.push(weight.clone());
             next_edge += 1;
         }
         for vertex in 0..n {
@@ -276,13 +278,13 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G,
         }
         let original_start = next_edge;
         let mut original_by_internal = Vec::new();
-        for (edge, &weight) in original_edges.iter().zip(&self.weights) {
+        for (edge, weight) in original_edges.iter().zip(&self.weights) {
             let (source, target) = endpoint(edge);
             if source == target {
                 continue;
             }
             augmented.add_edge_with(&(n + source), &(n + target), next_edge)?;
-            weights.push(weight);
+            weights.push(weight.clone());
             original_by_internal.push(edge.clone());
             next_edge += 1;
         }
@@ -303,7 +305,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G,
         }
         // Both copies of the graph carry a matching of the same, optimal weight.
         let weight = perfect.exact_weight()?.half();
-        self.matching = Some(Matching::new(self.graph, edges, weight.to_f64()));
+        self.matching = Some(Matching::new(self.graph, edges, weight.clone().to_f64()));
         self.exact_weight = Some(weight);
         self.error = Some(error);
         self.state = perfect.into_state();
@@ -350,11 +352,11 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G,
         // and the first line is `u(a) + u(b) + (sum of 2 k(S) over the sets T with a and b)`.
         let mut vertex_values = vec![N::zero(); n];
         let mut blossoms: BTreeMap<Vec<usize>, N> = BTreeMap::new();
-        for (set, &dual) in &reduced {
+        for (set, dual) in reduced {
             let dual = sign(dual);
             if set.len() == 1 {
                 for &vertex in set.iter() {
-                    vertex_values[vertex % n] += dual;
+                    vertex_values[vertex % n] += dual.clone();
                 }
                 continue;
             }
@@ -372,7 +374,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G,
             let first = part(0);
             let odd = if first.len() % 2 == 1 { first } else { part(1) };
             for &vertex in &odd {
-                vertex_values[vertex] += dual;
+                vertex_values[vertex] += dual.clone();
             }
             // No edge has both ends in a single vertex.
             if odd.len() > 1 {
@@ -388,7 +390,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G,
                 value.half()
             })
         };
-        let is_non_zero = |value: &N| value.abs() > N::epsilon();
+        let is_non_zero = |value: &N| value.clone().abs() > N::epsilon();
         Ok(WeightedMatchingDualSolution {
             blossom_duals: blossoms
                 .into_iter()

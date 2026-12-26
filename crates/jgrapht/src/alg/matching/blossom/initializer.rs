@@ -136,7 +136,8 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
         let weights: Vec<N> = self
             .weights
             .iter()
-            .map(|&weight| {
+            .map(|weight| {
+                let weight = weight.clone();
                 if N::DOUBLES_WEIGHTS {
                     weight.double()
                 } else {
@@ -146,8 +147,8 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
             .collect();
         let min_edge_weight = weights
             .iter()
-            .copied()
-            .min_by(N::total_cmp)
+            .min_by(|a, b| a.total_cmp(b))
+            .cloned()
             .unwrap_or(N::zero());
         let mut graph_edges = Vec::with_capacity(self.graph.edge_count());
         let mut edge_weights = Vec::with_capacity(self.graph.edge_count());
@@ -161,9 +162,14 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
                 continue;
             }
             let position = graph_edges.len();
-            arena.add_edge(source, target, weights[index] - min_edge_weight, position);
+            arena.add_edge(
+                source,
+                target,
+                weights[index].clone() - min_edge_weight.clone(),
+                position,
+            );
             graph_edges.push(edge.clone());
-            edge_weights.push(weights[index]);
+            edge_weights.push(weights[index].clone());
         }
         let edge_num = graph_edges.len();
 
@@ -179,6 +185,7 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
             graph_vertices,
             graph_edges,
             min_edge_weight,
+            limits: N::limits(&self.weights, node_num),
             weights: edge_weights,
             root_sentinel,
         }
@@ -186,12 +193,13 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
 
     fn init_greedy(&self, state: &mut BlossomVState<G, N>) -> usize {
         for node in &mut state.arena.nodes[..state.node_num] {
-            node.dual = N::infinity();
+            node.dual = state.limits.infinity.clone();
         }
         for edge in 0..state.edge_num {
-            let slack = state.arena.edges[edge].slack;
+            let slack = state.arena.edges[edge].slack.clone();
             for node in state.arena.edges[edge].head.into_iter().flatten() {
-                state.arena.nodes[node].dual = state.arena.nodes[node].dual.min_of(slack);
+                state.arena.nodes[node].dual =
+                    state.arena.nodes[node].dual.clone().min_of(slack.clone());
             }
         }
 
@@ -201,14 +209,14 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
             };
             if !state.arena.nodes[source].is_outer {
                 state.arena.nodes[source].is_outer = true;
-                state.arena.nodes[source].dual = state.arena.nodes[source].dual.half();
+                state.arena.nodes[source].dual = state.arena.nodes[source].dual.clone().half();
             }
-            state.arena.edges[edge].slack -= state.arena.nodes[source].dual;
+            state.arena.edges[edge].slack -= state.arena.nodes[source].dual.clone();
             if !state.arena.nodes[target].is_outer {
                 state.arena.nodes[target].is_outer = true;
-                state.arena.nodes[target].dual = state.arena.nodes[target].dual.half();
+                state.arena.nodes[target].dual = state.arena.nodes[target].dual.clone().half();
             }
-            state.arena.edges[edge].slack -= state.arena.nodes[target].dual;
+            state.arena.edges[edge].slack -= state.arena.nodes[target].dual.clone();
         }
 
         let mut tree_num = state.node_num;
@@ -219,10 +227,10 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
             let incident = state.arena.incident_edges(node);
             let min_slack = incident
                 .iter()
-                .map(|&(edge, _)| state.arena.edges[edge].slack)
+                .map(|&(edge, _)| state.arena.edges[edge].slack.clone())
                 .min_by(N::total_cmp)
-                .unwrap_or(N::infinity());
-            state.arena.nodes[node].dual += min_slack;
+                .unwrap_or(state.limits.infinity.clone());
+            state.arena.nodes[node].dual += min_slack.clone();
             for (edge, dir) in incident {
                 let opposite = state.arena.edges[edge].head[dir].expect("opposite endpoint");
                 if state.arena.edges[edge].slack <= min_slack
@@ -235,7 +243,7 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
                     state.arena.nodes[opposite].matched = Some(edge);
                     tree_num -= 2;
                 }
-                state.arena.edges[edge].slack -= min_slack;
+                state.arena.edges[edge].slack -= min_slack.clone();
             }
         }
         tree_num
@@ -248,7 +256,7 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
         node: NodeId,
         edge: EdgeId,
     ) {
-        let handle = heap.insert(Key(state.arena.edges[edge].slack), edge);
+        let handle = heap.insert(Key(state.arena.edges[edge].slack.clone()), edge);
         state.arena.edges[edge].handle = Some(handle);
         state.arena.nodes[node].best_edge = Some(edge);
     }
@@ -281,18 +289,18 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
             if !state.arena.nodes[plus].is_processed {
                 continue;
             }
-            state.arena.nodes[plus].dual += eps;
+            state.arena.nodes[plus].dual += eps.clone();
             if !state.arena.nodes[plus].is_tree_root {
                 let minus = state.arena.node_opposite_matched(plus);
-                state.arena.nodes[minus].dual -= eps;
+                state.arena.nodes[minus].dual -= eps.clone();
                 let matched = state.arena.nodes[plus].matched.expect("matched plus node");
-                let delta = eps - state.arena.edges[matched].slack;
+                let delta = eps.clone() - state.arena.edges[matched].slack.clone();
                 for (edge, _) in state.arena.incident_edges(minus) {
-                    state.arena.edges[edge].slack += delta;
+                    state.arena.edges[edge].slack += delta.clone();
                 }
             }
             for (edge, _) in state.arena.incident_edges(plus) {
-                state.arena.edges[edge].slack -= eps;
+                state.arena.edges[edge].slack -= eps.clone();
             }
             state.arena.nodes[plus].is_processed = false;
         }
@@ -555,32 +563,32 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
             let mut branch_eps = N::zero();
             let mut action = FractionalAction::None;
             let mut critical_edge = None;
-            let mut critical_eps = N::infinity();
+            let mut critical_eps = state.limits.infinity.clone();
             let mut critical_direction = 0;
             let mut primal_operation = false;
 
             loop {
                 state.arena.nodes[current].is_processed = true;
-                state.arena.nodes[current].dual -= branch_eps;
+                state.arena.nodes[current].dual -= branch_eps.clone();
                 if !state.arena.nodes[current].is_tree_root {
                     let minus = state.arena.node_opposite_matched(current);
-                    state.arena.nodes[minus].dual += branch_eps;
+                    state.arena.nodes[minus].dual += branch_eps.clone();
                 }
 
                 let incident = state.arena.incident_edges(current);
                 let mut processed = 0;
                 for &(edge, direction) in &incident {
                     processed += 1;
-                    state.arena.edges[edge].slack += branch_eps;
+                    state.arena.edges[edge].slack += branch_eps.clone();
                     let opposite = state.arena.edges[edge].head[direction]
                         .expect("fractional edge opposite endpoint");
                     if state.arena.nodes[opposite].tree == Some(tree) {
                         if state.arena.nodes[opposite].is_plus() {
-                            let mut slack = state.arena.edges[edge].slack;
+                            let mut slack = state.arena.edges[edge].slack.clone();
                             if !state.arena.nodes[opposite].is_processed {
-                                slack += branch_eps;
+                                slack += branch_eps.clone();
                             }
-                            if critical_eps.double() > slack || critical_edge.is_none() {
+                            if critical_eps.clone().double() > slack || critical_edge.is_none() {
                                 action = FractionalAction::Shrink;
                                 critical_eps = slack.half();
                                 critical_edge = Some(edge);
@@ -595,7 +603,7 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
                         if critical_eps >= state.arena.edges[edge].slack || critical_edge.is_none()
                         {
                             action = FractionalAction::Augment;
-                            critical_eps = state.arena.edges[edge].slack;
+                            critical_eps = state.arena.edges[edge].slack.clone();
                             critical_edge = Some(edge);
                             critical_direction = direction;
                             if critical_eps <= branch_eps {
@@ -609,15 +617,15 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
                             &mut heap,
                             edge,
                             direction,
-                            branch_eps,
-                            critical_eps,
+                            branch_eps.clone(),
+                            critical_eps.clone(),
                         );
                     }
                 }
 
                 if primal_operation {
                     for &(edge, _) in &incident[processed..] {
-                        state.arena.edges[edge].slack += branch_eps;
+                        state.arena.edges[edge].slack += branch_eps.clone();
                     }
                     break;
                 }
@@ -642,7 +650,7 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
                 } else if current == branch_root {
                     let min_edge = heap.peek_entry().map(|(_, _, edge)| *edge);
                     if min_edge.is_none_or(|edge| state.arena.edges[edge].slack >= critical_eps) {
-                        if critical_eps > N::no_matching_threshold() {
+                        if critical_eps > state.limits.no_matching_threshold {
                             return Err(GraphError::Infeasible);
                         }
                         branch_eps = critical_eps;
@@ -661,7 +669,7 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
                     self.remove_best_edge(state, &mut heap, minus);
                     state.arena.nodes[minus].label = Label::Minus;
                     state.arena.add_child(current, minus, edge, true);
-                    branch_eps = state.arena.edges[edge].slack;
+                    branch_eps = state.arena.edges[edge].slack.clone();
                     let plus = state.arena.node_opposite_matched(minus);
                     if state.arena.nodes[plus].best_edge.is_some() {
                         self.remove_best_edge(state, &mut heap, plus);
@@ -756,7 +764,7 @@ impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
     fn add_tree_edge_plus_plus(&self, arena: &mut BlossomArena<N>, tree_edge: usize, edge: EdgeId) {
         let handle = arena.tree_edges[tree_edge]
             .plus_plus_edges
-            .insert(Key(arena.edges[edge].slack), edge);
+            .insert(Key(arena.edges[edge].slack.clone()), edge);
         arena.edges[edge].handle = Some(handle);
     }
 }

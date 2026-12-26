@@ -345,7 +345,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
 
         for edge in 0..state.edge_num {
             let graph_edge = &state.graph_edges[edge];
-            let mut slack = state.weights[edge] - state.min_edge_weight;
+            let mut slack = state.weights[edge].clone() - state.min_edge_weight.clone();
             let [Some(a), Some(b)] = state.arena.edges[edge].head_original else {
                 unreachable!("original edge endpoints")
             };
@@ -406,11 +406,11 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
 
         let maximize = objective_sense == ObjectiveSense::Maximize;
         let sign = |value: N| if maximize { -value } else { value };
-        let shift = state.min_edge_weight.half();
+        let shift = state.min_edge_weight.clone().half();
         let mut dual_variables = IndexMap::new();
         for node in 0..state.node_num {
-            let dual = sign(state.arena.node_true_dual(node) + shift);
-            if dual.abs() > N::epsilon() {
+            let dual = sign(state.arena.node_true_dual(node) + shift.clone());
+            if dual.clone().abs() > N::epsilon() {
                 dual_variables.insert(
                     HashableSet::from([state.graph_vertices[node].clone()]),
                     dual,
@@ -421,7 +421,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
         blossoms.sort_unstable_by_key(|(node, _)| *node);
         for (blossom, members) in blossoms {
             let dual = sign(state.arena.node_true_dual(blossom));
-            if dual.abs() > N::epsilon() {
+            if dual.clone().abs() > N::epsilon() {
                 dual_variables.insert(members, dual);
             }
         }
@@ -438,7 +438,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
             return Ok(());
         }
         let weights = if self.objective_sense == ObjectiveSense::Maximize {
-            self.weights.iter().map(|&weight| -weight).collect()
+            self.weights.iter().map(|weight| -weight.clone()).collect()
         } else {
             self.weights.clone()
         };
@@ -477,7 +477,9 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
                         .peek_entry()
                         .map(|(_, _, edge)| *edge)
                     {
-                        if state.arena.edges[edge].slack <= state.arena.trees[tree].eps.double() {
+                        if state.arena.edges[edge].slack
+                            <= state.arena.trees[tree].eps.clone().double()
+                        {
                             BlossomVPrimalUpdater::shrink(&mut state, edge, true);
                             continue;
                         }
@@ -546,7 +548,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
                 .map(|(_, _, edge)| *edge)
             {
                 if state.arena.edges[edge].slack
-                    <= state.arena.trees[tree].eps + state.arena.trees[opposite].eps
+                    <= state.arena.trees[tree].eps.clone() + state.arena.trees[opposite].eps.clone()
                 {
                     BlossomVPrimalUpdater::augment(state, edge);
                     break;
@@ -658,7 +660,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
                 .ok_or(GraphError::Infeasible)?;
             let position = state.arena.edges[matched].pos;
             if edges.insert(state.graph_edges[position].clone()) {
-                weight += state.weights[position];
+                weight += state.weights[position].clone();
             }
         }
         if N::DOUBLES_WEIGHTS {
@@ -667,7 +669,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
         if objective_sense == ObjectiveSense::Maximize {
             weight = -weight;
         }
-        Ok((Matching::new(graph, edges, weight.to_f64()), weight))
+        Ok((Matching::new(graph, edges, weight.clone().to_f64()), weight))
     }
 
     /// The total weight of the computed matching, in the number type of the computation.
@@ -678,6 +680,7 @@ impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching
     pub fn exact_weight(&mut self) -> Result<N> {
         self.compute()?;
         self.exact_weight
+            .clone()
             .ok_or(GraphError::Internal("the computed weight is missing"))
     }
 

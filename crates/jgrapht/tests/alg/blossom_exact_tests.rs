@@ -15,7 +15,8 @@
 //! Blossom V with integer number types. The duals are checked exactly: together with a perfect
 //! matching of tight edges they prove optimality without a second algorithm.
 
-use indexmap::IndexSet;
+use dashu_int::IBig;
+use indexmap::{IndexMap, IndexSet};
 use jgrapht::alg::matching::MatchingAlgorithm;
 use jgrapht::alg::matching::blossom::{
     BlossomNumber, BlossomVOptions, KolmogorovWeightedMatching, KolmogorovWeightedPerfectMatching,
@@ -93,7 +94,7 @@ fn brute_force(
 }
 
 /// Checks the matching and the dual solution exactly, in doubled units.
-fn assert_certified<N: BlossomNumber + Into<i128>>(
+fn assert_certified<N: BlossomNumber + Copy + Into<i128>>(
     instance: &Instance,
     weights: &[N],
     sense: ObjectiveSense,
@@ -292,22 +293,22 @@ fn general_matching_agrees_with_brute_force() {
     }
 }
 
-/// Checks the general matching and every condition of its dual solution, with the tolerance `eps`.
+/// Checks the general matching and every condition of its dual solution.
 fn assert_general_certified<N: BlossomNumber>(
     instance: &Instance,
-    weights: &[i64],
+    weights: &[IBig],
     sense: ObjectiveSense,
     algorithm: &mut KolmogorovWeightedMatching<'_, UGraph<usize, usize>, N>,
-    exact: impl Fn(N) -> i128,
+    exact: impl Fn(N) -> IBig,
 ) {
     let sign = if sense == ObjectiveSense::Maximize {
-        1
+        IBig::ONE
     } else {
-        -1
+        IBig::NEG_ONE
     };
     let matching = algorithm.matching().unwrap();
     let solution = algorithm.dual_solution().unwrap();
-    let scale = sign * i128::from(solution.scale());
+    let scale = &sign * IBig::from(solution.scale());
     let n = instance.graph.vertex_count();
 
     let mut free = vec![true; n];
@@ -315,19 +316,19 @@ fn assert_general_certified<N: BlossomNumber>(
         let (source, target) = instance.ends[edge];
         assert!(std::mem::take(&mut free[source]) && std::mem::take(&mut free[target]));
     }
-    let mut value = vec![0; n];
-    for (&vertex, &dual) in solution.vertex_duals() {
-        value[vertex] = sign * exact(dual);
-        assert!(value[vertex] > 0 && !free[vertex]);
+    let mut value = vec![IBig::ZERO; n];
+    for (&vertex, dual) in solution.vertex_duals() {
+        value[vertex] = &sign * exact(dual.clone());
+        assert!(value[vertex] > IBig::ZERO && !free[vertex]);
     }
     let blossoms: Vec<_> = solution
         .blossom_duals()
         .iter()
-        .map(|(set, &dual)| (set, sign * exact(dual)))
+        .map(|(set, dual)| (set, &sign * exact(dual.clone())))
         .collect();
-    let mut objective: i128 = value.iter().sum();
+    let mut objective: IBig = value.iter().sum();
     for (set, dual) in &blossoms {
-        assert!(set.len() >= 3 && set.len() % 2 == 1 && *dual > 0);
+        assert!(set.len() >= 3 && set.len() % 2 == 1 && *dual > IBig::ZERO);
         let inside = |&&edge: &&usize| {
             set.contains(&instance.ends[edge].0) && set.contains(&instance.ends[edge].1)
         };
@@ -335,28 +336,22 @@ fn assert_general_certified<N: BlossomNumber>(
             matching.edges().iter().filter(inside).count(),
             set.len() / 2
         );
-        objective += dual * (set.len() / 2) as i128;
+        objective += dual * IBig::from(set.len() / 2);
     }
     for (edge, &(source, target)) in instance.ends.iter().enumerate() {
         if source == target {
             continue;
         }
-        let covered: i128 = value[source]
-            + value[target]
-            + blossoms
-                .iter()
-                .filter(|(set, _)| set.contains(&source) && set.contains(&target))
-                .map(|(_, dual)| dual)
-                .sum::<i128>();
-        let slack = covered - scale * i128::from(weights[edge]);
-        assert!(slack >= 0, "edge {edge} has slack {slack}");
-        assert!(slack == 0 || !matching.edges().contains(&edge));
+        let mut slack = &value[source] + &value[target] - &scale * &weights[edge];
+        for (set, dual) in &blossoms {
+            if set.contains(&source) && set.contains(&target) {
+                slack += dual;
+            }
+        }
+        assert!(slack >= IBig::ZERO, "edge {edge} has slack {slack}");
+        assert!(slack == IBig::ZERO || !matching.edges().contains(&edge));
     }
-    let total: i128 = matching
-        .edges()
-        .iter()
-        .map(|&e| i128::from(weights[e]))
-        .sum();
+    let total: IBig = matching.edges().iter().map(|&edge| &weights[edge]).sum();
     assert_eq!(objective, scale * total, "strong duality");
 }
 
@@ -377,6 +372,7 @@ fn general_matchings_are_certified() {
         };
         let instance = random_instance(&mut rng, n, m);
         let weights = random_weights(&mut rng, m, i64::MAX / 128 / n.max(1) as i64);
+        let big: Vec<_> = weights.iter().map(|&weight| IBig::from(weight)).collect();
         let small = weights.iter().all(|weight| weight.abs() <= 1000);
         let graph = &instance.graph;
         for sense in SENSES {
@@ -388,33 +384,125 @@ fn general_matchings_are_certified() {
                     sense,
                 )
                 .unwrap();
-                assert_general_certified(&instance, &weights, sense, &mut narrow, i128::from);
+                assert_general_certified(&instance, &big, sense, &mut narrow, IBig::from);
                 blossoms += narrow.dual_solution().unwrap().blossom_duals().len();
 
                 let wide = weights.iter().map(|&weight| i128::from(weight)).collect();
                 let mut wide =
                     KolmogorovWeightedMatching::with_weights(graph, wide, options, sense).unwrap();
-                assert_general_certified(&instance, &weights, sense, &mut wide, |dual| dual);
+                assert_general_certified(&instance, &big, sense, &mut wide, IBig::from);
 
                 if small {
                     // For small integer weights an `f64` run makes no rounding errors: its values
                     // are halved a few times, so they are multiples of a power of two.
                     const UNIT: i64 = 1 << 32;
                     let floats = weights.iter().map(|&weight| weight as f64).collect();
-                    let scaled: Vec<_> = weights.iter().map(|&weight| weight * UNIT).collect();
+                    let scaled: Vec<_> = big.iter().map(|weight| weight * UNIT).collect();
                     let mut float =
                         KolmogorovWeightedMatching::with_weights(graph, floats, options, sense)
                             .unwrap();
                     assert_general_certified(&instance, &scaled, sense, &mut float, |dual: f64| {
                         let dual = dual * UNIT as f64;
                         assert_eq!(dual.fract(), 0.0);
-                        dual as i128
+                        IBig::from(dual as i128)
                     });
                 }
             }
         }
     }
     assert!(blossoms > 1000, "only {blossoms} blossoms");
+}
+
+/// Runs with big integers take the same steps as with `i64`, so even the dual solutions are equal. With a
+/// factor for the weights the steps can differ, because odd slacks are rounded, and the dual solution
+/// is checked instead.
+#[test]
+fn big_integers_agree_with_i64() {
+    let mut rng = StdRng::seed_from_u64(6);
+    let (mut feasible, mut infeasible) = (0, 0);
+    for round in 0..300 {
+        let n = if round < 240 {
+            rng.random_range(1..10usize)
+        } else {
+            2 * rng.random_range(10..25usize)
+        };
+        let m = rng.random_range(0..4 * n);
+        let instance = random_instance(&mut rng, n, m);
+        let graph = &instance.graph;
+        let weights = random_weights(&mut rng, m, i64::MAX / 128 / n as i64);
+        // Far below and far above the range of `i128`.
+        let factor = [IBig::ONE, (IBig::ONE << 1000) + IBig::ONE][round % 2].clone();
+        let big: Vec<_> = weights.iter().map(|&w| IBig::from(w) * &factor).collect();
+        for sense in SENSES {
+            for options in BlossomVOptions::all_options() {
+                let mut narrow = KolmogorovWeightedMatching::with_weights(
+                    graph,
+                    weights.clone(),
+                    options,
+                    sense,
+                )
+                .unwrap();
+                let mut wide =
+                    KolmogorovWeightedMatching::with_weights(graph, big.clone(), options, sense)
+                        .unwrap();
+                assert_eq!(
+                    narrow.matching().unwrap().edges(),
+                    wide.matching().unwrap().edges()
+                );
+                assert_eq!(
+                    IBig::from(narrow.exact_weight().unwrap()) * &factor,
+                    wide.exact_weight().unwrap()
+                );
+                assert!(wide.test_optimality().unwrap());
+                assert_general_certified(&instance, &big, sense, &mut wide, |dual| dual);
+                let (narrow, wide) = (
+                    narrow.dual_solution().unwrap(),
+                    wide.dual_solution().unwrap(),
+                );
+                if factor == IBig::ONE {
+                    let vertices = narrow.vertex_duals().iter();
+                    assert_eq!(
+                        vertices
+                            .map(|(&v, &u)| (v, IBig::from(u)))
+                            .collect::<IndexMap<_, _>>(),
+                        *wide.vertex_duals()
+                    );
+                    let blossoms = narrow.blossom_duals().iter();
+                    assert!(
+                        blossoms
+                            .map(|(set, &dual)| (set, IBig::from(dual)))
+                            .eq(wide.blossom_duals().iter().map(|(set, z)| (set, z.clone())))
+                    );
+                }
+
+                if n % 2 == 1 {
+                    continue;
+                }
+                let narrow = KolmogorovWeightedPerfectMatching::with_weights(
+                    graph,
+                    weights.clone(),
+                    options,
+                    sense,
+                )
+                .unwrap()
+                .exact_weight();
+                let wide = KolmogorovWeightedPerfectMatching::with_weights(
+                    graph,
+                    big.clone(),
+                    options,
+                    sense,
+                )
+                .unwrap()
+                .exact_weight();
+                match narrow {
+                    Ok(_) => feasible += 1,
+                    Err(_) => infeasible += 1,
+                }
+                assert_eq!(narrow.map(|weight| IBig::from(weight) * &factor), wide);
+            }
+        }
+    }
+    assert!(feasible > 500 && infeasible > 500);
 }
 
 #[test]

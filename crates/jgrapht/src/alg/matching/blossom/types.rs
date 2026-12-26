@@ -290,13 +290,13 @@ impl<N: BlossomNumber> BlossomArena<N> {
     }
 
     pub(crate) fn edge_true_slack(&self, edge: EdgeId) -> N {
-        let mut result = self.edges[edge].slack;
+        let mut result = self.edges[edge].slack.clone();
         for endpoint in self.edges[edge].head.into_iter().flatten() {
             if let Some(tree) = self.nodes[endpoint].tree {
                 if self.nodes[endpoint].is_plus() {
-                    result -= self.trees[tree].eps;
+                    result -= self.trees[tree].eps.clone();
                 } else {
-                    result += self.trees[tree].eps;
+                    result += self.trees[tree].eps.clone();
                 }
             }
         }
@@ -306,13 +306,15 @@ impl<N: BlossomNumber> BlossomArena<N> {
     pub(crate) fn node_true_dual(&self, node: NodeId) -> N {
         let value = &self.nodes[node];
         if value.is_infinity() || !value.is_outer {
-            value.dual
+            value.dual.clone()
         } else {
-            let eps = self.trees[value.tree.expect("outer labelled node has a tree")].eps;
+            let eps = self.trees[value.tree.expect("outer labelled node has a tree")]
+                .eps
+                .clone();
             if value.is_plus() {
-                value.dual + eps
+                value.dual.clone() + eps
             } else {
-                value.dual - eps
+                value.dual.clone() - eps
             }
         }
     }
@@ -396,21 +398,21 @@ impl<N: BlossomNumber> BlossomArena<N> {
     pub(crate) fn add_plus_plus_edge(&mut self, tree: TreeId, edge: EdgeId) {
         let handle = self.trees[tree]
             .plus_plus_edges
-            .insert(Key(self.edges[edge].slack), edge);
+            .insert(Key(self.edges[edge].slack.clone()), edge);
         self.edges[edge].handle = Some(handle);
     }
 
     pub(crate) fn add_plus_infinity_edge(&mut self, tree: TreeId, edge: EdgeId) {
         let handle = self.trees[tree]
             .plus_infinity_edges
-            .insert(Key(self.edges[edge].slack), edge);
+            .insert(Key(self.edges[edge].slack.clone()), edge);
         self.edges[edge].handle = Some(handle);
     }
 
     pub(crate) fn add_minus_blossom(&mut self, tree: TreeId, blossom: NodeId) {
         let handle = self.trees[tree]
             .minus_blossoms
-            .insert(Key(self.nodes[blossom].dual), blossom);
+            .insert(Key(self.nodes[blossom].dual.clone()), blossom);
         self.nodes[blossom].handle = Some(handle);
     }
 
