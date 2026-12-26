@@ -14,12 +14,13 @@
 
 use super::dual::BlossomVDualUpdater;
 use super::initializer::BlossomVInitializer;
+use super::number::BlossomNumber;
 use super::options::{BlossomVOptions, DualUpdateStrategy, ObjectiveSense};
 use super::primal::BlossomVPrimalUpdater;
 use super::state::{BlossomVState, BlossomVStatistics};
 use super::types::{NodeId, TreeId};
 use crate::alg::matching::{DEFAULT_EPSILON, Matching, MatchingAlgorithm};
-use crate::error::{GraphError, Result};
+use crate::error::{GraphError, ParameterRequirement, Result};
 use crate::graph::UndirectedGraph;
 use crate::graph::{Graph, GraphExt};
 use crate::util::HashableSet;
@@ -33,20 +34,23 @@ pub const BLOSSOM_V_EPSILON: f64 = DEFAULT_EPSILON;
 pub const BLOSSOM_V_INFINITY: f64 = 1e100;
 
 /// A feasible dual solution for the weighted perfect-matching linear program.
+///
+/// For an integer number type the values are in doubled units, see
+/// [`BlossomNumber::DOUBLES_WEIGHTS`].
 #[derive(Debug, Clone)]
-pub struct BlossomVDualSolution<'g, G: Graph> {
+pub struct BlossomVDualSolution<'g, G: Graph, N: BlossomNumber = f64> {
     graph: &'g G,
-    dual_variables: IndexMap<HashableSet<G::Vertex>, f64>,
+    dual_variables: IndexMap<HashableSet<G::Vertex>, N>,
 }
 
-impl<'g, G: Graph> BlossomVDualSolution<'g, G> {
+impl<'g, G: Graph, N: BlossomNumber> BlossomVDualSolution<'g, G, N> {
     /// Graph on which the primal and dual programs are formulated.
     pub const fn graph(&self) -> &'g G {
         self.graph
     }
 
     /// Non-zero dual variables, keyed by odd-cardinality vertex sets.
-    pub fn dual_variables(&self) -> &IndexMap<HashableSet<G::Vertex>, f64> {
+    pub fn dual_variables(&self) -> &IndexMap<HashableSet<G::Vertex>, N> {
         &self.dual_variables
     }
 }
@@ -154,15 +158,18 @@ impl<'g, G: Graph> BlossomVDualSolution<'g, G> {
 /// # Rust notes
 ///
 /// Kolmogorov's Blossom V algorithm for minimum- or maximum-weight perfect matchings.
-pub struct KolmogorovWeightedPerfectMatching<'g, G: Graph> {
+pub struct KolmogorovWeightedPerfectMatching<'g, G: Graph, N: BlossomNumber = f64> {
     graph: &'g G,
+    /// The weight of every edge in the iteration order of the graph, as given by the caller.
+    weights: Vec<N>,
     options: BlossomVOptions,
     objective_sense: ObjectiveSense,
     matching: Option<Matching<G::Vertex, G::Edge>>,
-    state: Option<BlossomVState<'g, G>>,
+    exact_weight: Option<N>,
+    state: Option<BlossomVState<G, N>>,
 }
 
-impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
+impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G, f64> {
     /// Constructs a minimum-weight perfect-matching algorithm with default options.
     ///
     /// # Errors
@@ -205,14 +212,86 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
         options: BlossomVOptions,
         objective_sense: ObjectiveSense,
     ) -> Result<Self> {
+        let weights = graph
+            .edges()
+            .map(|edge| graph.weight_of(edge.borrow()))
+            .collect();
+        Self::with_unchecked_weights(graph, weights, options, objective_sense)
+    }
+}
+
+impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedPerfectMatching<'g, G, N> {
+    /// Constructs an algorithm that ignores the weights stored in the graph and uses `weights`
+    /// instead, one for every edge in the iteration order of [`Graph::edges`].
+    ///
+    /// This is the entry point for exact computations with an integer number type, see
+    /// [`BlossomNumber`] for the range of the weights. Read the weight of the matching with
+    /// [`Self::exact_weight`]: [`Matching::weight`] is an `f64` and can be rounded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GraphError::Infeasible`] if the number of vertices is odd,
+    /// [`GraphError::InvalidParameter`] if the number of weights differs from the number of edges,
+    /// [`GraphError::InvalidWeight`] if a weight is not finite, and [`GraphError::Overflow`] if an
+    /// integer weight is too large for the number type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jgrapht::alg::matching::blossom::{
+    ///     BlossomVOptions, KolmogorovWeightedPerfectMatching, ObjectiveSense,
+    /// };
+    /// use jgrapht::{GraphMut, GraphMutExt, UGraph};
+    ///
+    /// let mut graph = UGraph::<i32>::simple();
+    /// for vertex in 0..4 {
+    ///     graph.add_vertex(vertex);
+    /// }
+    /// for (source, target) in [(0, 1), (2, 3), (0, 2), (1, 3)] {
+    ///     graph.add_edge(&source, &target)?;
+    /// }
+    /// // The two perfect matchings differ by one, which an `f64` cannot resolve.
+    /// let big = 1_i64 << 54;
+    /// let mut algorithm = KolmogorovWeightedPerfectMatching::with_weights(
+    ///     &graph,
+    ///     vec![big, 1, big, 2],
+    ///     BlossomVOptions::default(),
+    ///     ObjectiveSense::Maximize,
+    /// )?;
+    /// assert_eq!(algorithm.exact_weight()?, big + 2);
+    /// # Ok::<(), jgrapht::GraphError>(())
+    /// ```
+    pub fn with_weights(
+        graph: &'g G,
+        weights: Vec<N>,
+        options: BlossomVOptions,
+        objective_sense: ObjectiveSense,
+    ) -> Result<Self> {
+        if graph.vertex_count() % 2 == 1 {
+            return Err(GraphError::Infeasible);
+        }
+        check_weight_count(graph, &weights)?;
+        N::check_weights(&weights, graph.vertex_count())?;
+        Self::with_unchecked_weights(graph, weights, options, objective_sense)
+    }
+
+    /// [`Self::with_weights`] without the checks of the weights.
+    pub(super) fn with_unchecked_weights(
+        graph: &'g G,
+        weights: Vec<N>,
+        options: BlossomVOptions,
+        objective_sense: ObjectiveSense,
+    ) -> Result<Self> {
         if graph.vertex_count() % 2 == 1 {
             return Err(GraphError::Infeasible);
         }
         Ok(Self {
             graph,
+            weights,
             options,
             objective_sense,
             matching: None,
+            exact_weight: None,
             state: None,
         })
     }
@@ -231,10 +310,11 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
     ///
     /// Errors of the graph operations it performs are propagated.
     pub fn test_optimality(&mut self) -> Result<bool> {
-        Ok(self.error()? < BLOSSOM_V_EPSILON)
+        Ok(self.error()? <= N::epsilon())
     }
 
-    /// Returns the accumulated numerical error in the dual and complementary-slackness checks.
+    /// Returns the accumulated numerical error in the dual and complementary-slackness checks. It is
+    /// zero for an integer number type.
     ///
     /// # Errors
     ///
@@ -244,7 +324,7 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
     /// # Panics
     ///
     /// Panics only if the graph breaks the integrity contract of [`Graph`] (an edge without endpoints or weight), or if an internal invariant is violated, which indicates a bug in this library.
-    pub fn error(&mut self) -> Result<f64> {
+    pub fn error(&mut self) -> Result<N> {
         self.compute()?;
         let state = self
             .state
@@ -262,15 +342,10 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
                 x.clone()
             })
             .collect();
-        let scale = if self.objective_sense == ObjectiveSense::Maximize {
-            -1.0
-        } else {
-            1.0
-        };
 
         for edge in 0..state.edge_num {
             let graph_edge = &state.graph_edges[edge];
-            let mut slack = scale * state.graph.weight_of(graph_edge) - state.min_edge_weight;
+            let mut slack = state.weights[edge] - state.min_edge_weight;
             let [Some(a), Some(b)] = state.arena.edges[edge].head_original else {
                 unreachable!("original edge endpoints")
             };
@@ -278,9 +353,9 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
             slack -= Self::total_dual(state, a, ancestor_a);
             slack -= Self::total_dual(state, b, ancestor_b);
             if ancestor_a == ancestor_b {
-                slack += 2.0 * state.arena.node_true_dual(ancestor_a);
+                slack += state.arena.node_true_dual(ancestor_a).double();
             }
-            if slack < 0.0 || matched.contains(graph_edge) {
+            if slack < N::zero() || matched.contains(graph_edge) {
                 error += slack.abs();
             }
         }
@@ -297,7 +372,7 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
     /// # Panics
     ///
     /// Panics only if the graph breaks the integrity contract of [`Graph`] (an edge without endpoints or weight), or if an internal invariant is violated, which indicates a bug in this library.
-    pub fn dual_solution(&mut self) -> Result<BlossomVDualSolution<'g, G>> {
+    pub fn dual_solution(&mut self) -> Result<BlossomVDualSolution<'g, G, N>> {
         self.compute()?;
         let state = self
             .state
@@ -305,29 +380,26 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
             .ok_or(crate::GraphError::Internal("the computed state is missing"))?;
         let mut blossom_members: HashMap<NodeId, HashableSet<G::Vertex>> = HashMap::new();
         for node in 0..state.node_num {
-            let mut parent = state.arena.nodes[node].blossom_parent;
-            while let Some(blossom) = parent {
+            // The parent link of an outer node is stale: it leads to a blossom which was expanded.
+            let mut current = node;
+            while !state.arena.nodes[current].is_outer
+                && let Some(blossom) = state.arena.nodes[current].blossom_parent
+            {
                 blossom_members
                     .entry(blossom)
                     .or_insert_with(HashableSet::new)
                     .insert(state.graph_vertices[node].clone());
-                if state.arena.nodes[blossom].is_outer {
-                    break;
-                }
-                parent = state.arena.nodes[blossom].blossom_parent;
+                current = blossom;
             }
         }
 
-        let sign = if self.objective_sense == ObjectiveSense::Maximize {
-            -1.0
-        } else {
-            1.0
-        };
-        let shift = state.min_edge_weight / 2.0;
+        let maximize = self.objective_sense == ObjectiveSense::Maximize;
+        let sign = |value: N| if maximize { -value } else { value };
+        let shift = state.min_edge_weight.half();
         let mut dual_variables = IndexMap::new();
         for node in 0..state.node_num {
-            let dual = sign * (state.arena.node_true_dual(node) + shift);
-            if dual.abs() > BLOSSOM_V_EPSILON {
+            let dual = sign(state.arena.node_true_dual(node) + shift);
+            if dual.abs() > N::epsilon() {
                 dual_variables.insert(
                     HashableSet::from([state.graph_vertices[node].clone()]),
                     dual,
@@ -337,8 +409,8 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
         let mut blossoms: Vec<_> = blossom_members.into_iter().collect();
         blossoms.sort_unstable_by_key(|(node, _)| *node);
         for (blossom, members) in blossoms {
-            let dual = sign * state.arena.node_true_dual(blossom);
-            if dual.abs() > BLOSSOM_V_EPSILON {
+            let dual = sign(state.arena.node_true_dual(blossom));
+            if dual.abs() > N::epsilon() {
                 dual_variables.insert(members, dual);
             }
         }
@@ -352,13 +424,13 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
         if self.matching.is_some() {
             return Ok(());
         }
-        let scale = if self.objective_sense == ObjectiveSense::Maximize {
-            -1.0
+        let weights = if self.objective_sense == ObjectiveSense::Maximize {
+            self.weights.iter().map(|&weight| -weight).collect()
         } else {
-            1.0
+            self.weights.clone()
         };
         let mut state =
-            BlossomVInitializer::with_weight_scale(self.graph, scale).initialize(self.options)?;
+            BlossomVInitializer::with_weights(self.graph, weights).initialize(self.options)?;
         debug_assert_eq!(state.options, self.options);
 
         loop {
@@ -392,7 +464,7 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
                         .peek_entry()
                         .map(|(_, _, edge)| *edge)
                     {
-                        if state.arena.edges[edge].slack <= 2.0 * state.arena.trees[tree].eps {
+                        if state.arena.edges[edge].slack <= state.arena.trees[tree].eps.double() {
                             BlossomVPrimalUpdater::shrink(&mut state, edge, true);
                             continue;
                         }
@@ -430,10 +502,10 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
                 break;
             }
             if cycle_tree_num == state.tree_num
-                && BlossomVDualUpdater::update_duals(
+                && !BlossomVDualUpdater::update_duals(
                     &mut state,
                     self.options.dual_update_strategy(),
-                )? <= 0.0
+                )?
             {
                 BlossomVDualUpdater::update_duals(
                     &mut state,
@@ -442,14 +514,16 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
             }
         }
 
-        self.matching = Some(Self::finish(&mut state, self.graph)?);
+        let (matching, exact_weight) = Self::finish(&mut state, self.graph, self.objective_sense)?;
+        self.matching = Some(matching);
+        self.exact_weight = Some(exact_weight);
         self.state = Some(state);
         Ok(())
     }
 
     /// Sets the currentEdge and currentDirection variables for all trees adjacent to the
     /// `tree`
-    fn set_current_edges_and_try_to_augment(state: &mut BlossomVState<'_, G>, tree: TreeId) {
+    fn set_current_edges_and_try_to_augment(state: &mut BlossomVState<G, N>, tree: TreeId) {
         for (tree_edge, direction) in state.arena.tree_edges(tree) {
             let opposite =
                 state.arena.tree_edges[tree_edge].head[direction].expect("opposite tree");
@@ -486,7 +560,11 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
     /// blossomSibling references any more. That is why we initially compute a mapping of every
     /// pseudonode to the set of nodes that are contracted in it. This map is needed to construct a
     /// dual solution after the matching in the graph becomes valid.
-    fn finish(state: &mut BlossomVState<'_, G>, graph: &G) -> Result<Matching<G::Vertex, G::Edge>> {
+    fn finish(
+        state: &mut BlossomVState<G, N>,
+        graph: &G,
+        objective_sense: ObjectiveSense,
+    ) -> Result<(Matching<G::Vertex, G::Edge>, N)> {
         let mut processed = Vec::new();
         for node in 0..state.node_num {
             if state.arena.nodes[node].matched.is_some() {
@@ -560,20 +638,37 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
         }
 
         let mut edges = IndexSet::new();
-        let mut weight = 0.0;
+        let mut weight = N::zero();
         for node in 0..state.node_num {
             let matched = state.arena.nodes[node]
                 .matched
                 .ok_or(GraphError::Infeasible)?;
-            let graph_edge = state.graph_edges[state.arena.edges[matched].pos].clone();
-            if edges.insert(graph_edge.clone()) {
-                weight += graph.weight_of(&graph_edge);
+            let position = state.arena.edges[matched].pos;
+            if edges.insert(state.graph_edges[position].clone()) {
+                weight += state.weights[position];
             }
         }
-        Ok(Matching::new(graph, edges, weight))
+        if N::DOUBLES_WEIGHTS {
+            weight = weight.half();
+        }
+        if objective_sense == ObjectiveSense::Maximize {
+            weight = -weight;
+        }
+        Ok((Matching::new(graph, edges, weight.to_f64()), weight))
     }
 
-    fn next_blossom_node(state: &BlossomVState<'_, G>, node: NodeId) -> NodeId {
+    /// The total weight of the computed matching, in the number type of the computation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GraphError::Infeasible`] if the graph has no perfect matching.
+    pub fn exact_weight(&mut self) -> Result<N> {
+        self.compute()?;
+        self.exact_weight
+            .ok_or(GraphError::Internal("the computed weight is missing"))
+    }
+
+    fn next_blossom_node(state: &BlossomVState<G, N>, node: NodeId) -> NodeId {
         let edge = state.arena.nodes[node]
             .blossom_sibling
             .expect("blossom sibling edge");
@@ -583,29 +678,32 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
             .expect("blossom sibling endpoint")
     }
 
-    fn nonnegativity_error(state: &BlossomVState<'_, G>) -> f64 {
+    fn nonnegativity_error(state: &BlossomVState<G, N>) -> N {
         let mut seen = HashSet::new();
-        let mut error = 0.0;
+        let mut error = N::zero();
         for node in 0..state.node_num {
-            let mut parent = state.arena.nodes[node].blossom_parent;
-            while let Some(blossom) = parent {
+            // As in `dual_solution`, the parent link of an outer node is stale.
+            let mut current = node;
+            while !state.arena.nodes[current].is_outer
+                && let Some(blossom) = state.arena.nodes[current].blossom_parent
+            {
                 if !seen.insert(blossom) {
                     break;
                 }
-                let dual = state.arena.nodes[blossom].dual;
-                if dual < 0.0 {
+                let dual = state.arena.node_true_dual(blossom);
+                if dual < N::zero() {
                     error += dual.abs();
                     break;
                 }
-                parent = state.arena.nodes[blossom].blossom_parent;
+                current = blossom;
             }
         }
         error
     }
 
     /// Computes the sum of all duals from `start` inclusive to `end` inclusive
-    fn total_dual(state: &BlossomVState<'_, G>, start: NodeId, end: NodeId) -> f64 {
-        let mut result = 0.0;
+    fn total_dual(state: &BlossomVState<G, N>, start: NodeId, end: NodeId) -> N {
+        let mut result = N::zero();
         let mut current = start;
         loop {
             result += state.arena.node_true_dual(current);
@@ -618,7 +716,7 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
         }
     }
 
-    fn lca_or_outermost(state: &BlossomVState<'_, G>, a: NodeId, b: NodeId) -> (NodeId, NodeId) {
+    fn lca_or_outermost(state: &BlossomVState<G, N>, a: NodeId, b: NodeId) -> (NodeId, NodeId) {
         let chain = |start: NodeId| {
             let mut result = vec![start];
             let mut current = start;
@@ -651,8 +749,20 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedPerfectMatching<'g, G> {
     }
 }
 
-impl<G: UndirectedGraph> MatchingAlgorithm<G::Vertex, G::Edge>
-    for KolmogorovWeightedPerfectMatching<'_, G>
+/// Checks that there is one weight for every edge of the graph.
+pub(super) fn check_weight_count<G: Graph, N>(graph: &G, weights: &[N]) -> Result<()> {
+    if weights.len() == graph.edge_count() {
+        Ok(())
+    } else {
+        Err(GraphError::InvalidParameter {
+            name: "weights",
+            requirement: ParameterRequirement::Exactly(graph.edge_count() as u64),
+        })
+    }
+}
+
+impl<G: UndirectedGraph, N: BlossomNumber> MatchingAlgorithm<G::Vertex, G::Edge>
+    for KolmogorovWeightedPerfectMatching<'_, G, N>
 {
     /// Computes and returns a weighted perfect matching in the `graph`. See the class
     /// description for the relative definitions and algorithm description.
@@ -821,6 +931,32 @@ mod tests {
         algorithm.matching().unwrap();
         algorithm.state.as_mut().unwrap().arena.nodes[0].dual += 1.0;
         assert!(!algorithm.test_optimality().unwrap());
+    }
+
+    #[test]
+    fn dual_solution_has_no_expanded_blossoms() {
+        // With some options the triangle 0, 1, 3 is shrunk and expanded again.
+        let graph = weighted_graph(
+            6,
+            &[
+                (0, 5, -1.0),
+                (1, 4, 0.0),
+                (2, 3, 0.0),
+                (3, 1, 1.0),
+                (1, 0, 0.0),
+                (3, 0, 1.0),
+            ],
+        );
+        for options in BlossomVOptions::all_options() {
+            let objective = ObjectiveSense::Maximize;
+            let mut algorithm = KolmogorovWeightedPerfectMatching::with_options_and_objective(
+                &graph, options, objective,
+            )
+            .unwrap();
+            let matching = algorithm.matching().unwrap();
+            let dual = algorithm.dual_solution().unwrap();
+            assert_dual_solution(&graph, &matching, &dual, objective);
+        }
     }
 
     #[test]

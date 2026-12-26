@@ -47,6 +47,7 @@ mod alg_transitive_tests;
 mod alg_util_tests;
 mod alg_vertexcover_tests;
 mod blossom_data;
+mod blossom_exact_tests;
 mod brown_data;
 mod capability_bounds_test;
 mod clique_cover;

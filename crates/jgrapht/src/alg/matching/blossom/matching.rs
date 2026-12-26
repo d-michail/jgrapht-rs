@@ -12,14 +12,15 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
-use super::{BLOSSOM_V_EPSILON, KolmogorovWeightedPerfectMatching};
-use super::{BlossomVOptions, ObjectiveSense};
+use super::perfect::check_weight_count;
+use super::{BlossomNumber, BlossomVOptions, KolmogorovWeightedPerfectMatching, ObjectiveSense};
 use crate::GraphType;
 use crate::alg::matching::{Matching, MatchingAlgorithm};
-use crate::error::Result;
+use crate::error::{GraphError, Result};
 use crate::graph::UndirectedGraph;
 use crate::graph::{BaseGraph, Graph, GraphExt, GraphMut, UGraph, Undirected};
 use indexmap::IndexSet;
+use std::borrow::Borrow;
 
 /// This class computes weighted matchings in general graphs. Depending on the constructor parameter
 /// the weight of the resulting matching is maximized or minimized. If maximum of minimum weight
@@ -32,15 +33,18 @@ use indexmap::IndexSet;
 /// # Rust notes
 ///
 /// Kolmogorov's reduction of general weighted matching to weighted perfect matching.
-pub struct KolmogorovWeightedMatching<'g, G: Graph> {
+pub struct KolmogorovWeightedMatching<'g, G: Graph, N: BlossomNumber = f64> {
     graph: &'g G,
+    /// The weight of every edge in the iteration order of the graph.
+    weights: Vec<N>,
     options: BlossomVOptions,
     objective_sense: ObjectiveSense,
     matching: Option<Matching<G::Vertex, G::Edge>>,
-    error: Option<f64>,
+    exact_weight: Option<N>,
+    error: Option<N>,
 }
 
-impl<'g, G: UndirectedGraph> KolmogorovWeightedMatching<'g, G> {
+impl<'g, G: UndirectedGraph> KolmogorovWeightedMatching<'g, G, f64> {
     /// Constructs a maximum-weight matching algorithm with default Blossom V options.
     ///
     /// # Errors
@@ -82,13 +86,75 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedMatching<'g, G> {
         options: BlossomVOptions,
         objective_sense: ObjectiveSense,
     ) -> Result<Self> {
-        Ok(Self {
+        let weights = graph
+            .edges()
+            .map(|edge| graph.weight_of(edge.borrow()))
+            .collect();
+        Ok(Self::with_unchecked_weights(
             graph,
+            weights,
+            options,
+            objective_sense,
+        ))
+    }
+}
+
+impl<'g, G: UndirectedGraph, N: BlossomNumber> KolmogorovWeightedMatching<'g, G, N> {
+    /// Constructs an algorithm that ignores the weights stored in the graph and uses `weights`
+    /// instead, one for every edge in the iteration order of [`Graph::edges`].
+    ///
+    /// This is the entry point for exact computations with an integer number type, see
+    /// [`BlossomNumber`] for the range of the weights; the reduction doubles the number of
+    /// vertices, which halves that range. Read the weight of the matching with
+    /// [`Self::exact_weight`]: [`Matching::weight`] is an `f64` and can be rounded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GraphError::InvalidParameter`] if the number of weights differs from the number of
+    /// edges, [`GraphError::InvalidWeight`] if a weight is not finite, and
+    /// [`GraphError::Overflow`] if an integer weight is too large for the number type.
+    pub fn with_weights(
+        graph: &'g G,
+        weights: Vec<N>,
+        options: BlossomVOptions,
+        objective_sense: ObjectiveSense,
+    ) -> Result<Self> {
+        check_weight_count(graph, &weights)?;
+        N::check_weights(&weights, 2 * graph.vertex_count())?;
+        Ok(Self::with_unchecked_weights(
+            graph,
+            weights,
+            options,
+            objective_sense,
+        ))
+    }
+
+    fn with_unchecked_weights(
+        graph: &'g G,
+        weights: Vec<N>,
+        options: BlossomVOptions,
+        objective_sense: ObjectiveSense,
+    ) -> Self {
+        Self {
+            graph,
+            weights,
             options,
             objective_sense,
             matching: None,
+            exact_weight: None,
             error: None,
-        })
+        }
+    }
+
+    /// The total weight of the computed matching, in the number type of the computation.
+    ///
+    /// # Errors
+    ///
+    /// Errors of the graph operations it performs are propagated.
+    pub fn exact_weight(&mut self) -> Result<N> {
+        self.compute()?;
+        self.exact_weight
+            .ok_or(GraphError::Internal("the computed weight is missing"))
     }
 
     /// Returns whether the reduced perfect matching satisfies the optimality conditions.
@@ -97,7 +163,7 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedMatching<'g, G> {
     ///
     /// Errors of the graph operations it performs are propagated.
     pub fn test_optimality(&mut self) -> Result<bool> {
-        Ok(self.error()? < BLOSSOM_V_EPSILON)
+        Ok(self.error()? <= N::epsilon())
     }
 
     /// Returns the numerical optimality error of the reduced perfect matching.
@@ -106,7 +172,7 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedMatching<'g, G> {
     ///
     /// Returns [`GraphError::Internal`](crate::GraphError::Internal) if an internal invariant of the library is broken (a bug).
     /// Errors of the graph operations it performs are propagated.
-    pub fn error(&mut self) -> Result<f64> {
+    pub fn error(&mut self) -> Result<N> {
         self.compute()?;
         self.error
             .ok_or(crate::GraphError::Internal("the computed error is missing"))
@@ -120,7 +186,7 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedMatching<'g, G> {
         let vertices: Vec<_> = self.graph.vertices_cloned().collect();
         let original_edges: Vec<_> = self.graph.edges_cloned().collect();
         let n = vertices.len();
-        let graph_type = GraphType::multigraph().as_weighted();
+        let graph_type = GraphType::multigraph();
         let mut augmented: UGraph<usize, usize> =
             BaseGraph::<usize, usize, Undirected>::without_edge_factory(graph_type);
         for vertex in 0..2 * n {
@@ -138,36 +204,38 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedMatching<'g, G> {
             (position[source], position[target])
         };
 
+        let mut weights = Vec::with_capacity(2 * original_edges.len() + n);
         let mut next_edge = 0;
-        for edge in &original_edges {
+        for (edge, &weight) in original_edges.iter().zip(&self.weights) {
             let (source, target) = endpoint(edge);
             if source == target {
                 continue;
             }
             augmented.add_edge_with(&source, &target, next_edge)?;
-            augmented.set_edge_weight(&next_edge, self.graph.weight_of(edge))?;
+            weights.push(weight);
             next_edge += 1;
         }
         for vertex in 0..n {
             augmented.add_edge_with(&vertex, &(n + vertex), next_edge)?;
-            augmented.set_edge_weight(&next_edge, 0.0)?;
+            weights.push(N::zero());
             next_edge += 1;
         }
         let original_start = next_edge;
         let mut original_by_internal = Vec::new();
-        for edge in &original_edges {
+        for (edge, &weight) in original_edges.iter().zip(&self.weights) {
             let (source, target) = endpoint(edge);
             if source == target {
                 continue;
             }
             augmented.add_edge_with(&(n + source), &(n + target), next_edge)?;
-            augmented.set_edge_weight(&next_edge, self.graph.weight_of(edge))?;
+            weights.push(weight);
             original_by_internal.push(edge.clone());
             next_edge += 1;
         }
 
-        let mut perfect = KolmogorovWeightedPerfectMatching::with_options_and_objective(
+        let mut perfect = KolmogorovWeightedPerfectMatching::with_unchecked_weights(
             &augmented,
+            weights,
             self.options,
             self.objective_sense,
         )?;
@@ -179,15 +247,17 @@ impl<'g, G: UndirectedGraph> KolmogorovWeightedMatching<'g, G> {
                 edges.insert(original_by_internal[*internal - original_start].clone());
             }
         }
-        let weight = reduced.weight() / 2.0;
-        self.matching = Some(Matching::new(self.graph, edges, weight));
+        // Both copies of the graph carry a matching of the same, optimal weight.
+        let weight = perfect.exact_weight()?.half();
+        self.matching = Some(Matching::new(self.graph, edges, weight.to_f64()));
+        self.exact_weight = Some(weight);
         self.error = Some(error);
         Ok(())
     }
 }
 
-impl<G: UndirectedGraph> MatchingAlgorithm<G::Vertex, G::Edge>
-    for KolmogorovWeightedMatching<'_, G>
+impl<G: UndirectedGraph, N: BlossomNumber> MatchingAlgorithm<G::Vertex, G::Edge>
+    for KolmogorovWeightedMatching<'_, G, N>
 {
     /// Computes and returns a matching of maximum or minimum weight in the `initialGraph`
     /// depending on the goal of the algorithm.
@@ -201,6 +271,7 @@ impl<G: UndirectedGraph> MatchingAlgorithm<G::Vertex, G::Edge>
 
 #[cfg(test)]
 mod tests {
+    use super::super::BLOSSOM_V_EPSILON;
     use super::*;
     use crate::graph::{GraphMutExt, UGraph};
 

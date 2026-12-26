@@ -12,17 +12,15 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
+use super::number::BlossomNumber;
 use super::options::DualUpdateStrategy;
 use super::primal::BlossomVPrimalUpdater;
 use super::state::BlossomVState;
 use super::types::{EdgeId, TreeEdgeId, TreeId};
-use crate::alg::matching::DEFAULT_EPSILON;
 use crate::error::{GraphError, Result};
 use crate::graph::Graph;
 use std::time::Instant;
 
-const INFINITY: f64 = 1e100;
-const NO_PERFECT_MATCHING_THRESHOLD: f64 = 1e10;
 const PROCESSED_TREE: usize = usize::MAX;
 
 /// This class is used by `KolmogorovWeightedPerfectMatching` to perform dual updates, thus
@@ -59,11 +57,11 @@ pub(crate) struct BlossomVDualUpdater;
 
 impl BlossomVDualUpdater {
     /// Performs global dual update. Operates on the whole graph and updates duals according to the
-    /// strategy defined by `BlossomVOptions#dualUpdateStrategy`.
-    pub(crate) fn update_duals<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    /// strategy defined by `BlossomVOptions#dualUpdateStrategy`. Returns whether a dual changed.
+    pub(crate) fn update_duals<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         strategy: DualUpdateStrategy,
-    ) -> Result<f64> {
+    ) -> Result<bool> {
         let start = Instant::now();
         let roots = Self::roots(state);
         for root in &roots {
@@ -78,12 +76,12 @@ impl BlossomVDualUpdater {
             }
         };
 
-        let mut dual_change = 0.0;
+        let mut changed = false;
         for root in roots {
             let tree = state.arena.nodes[root].tree.expect("root tree");
             let delta = state.arena.trees[tree].accumulated_eps;
-            if delta > DEFAULT_EPSILON {
-                dual_change += delta;
+            if delta > N::epsilon() {
+                changed = true;
                 state.arena.trees[tree].eps += delta;
             }
         }
@@ -91,19 +89,19 @@ impl BlossomVDualUpdater {
         if let Some(edge) = augment_edge {
             BlossomVPrimalUpdater::augment(state, edge);
         }
-        Ok(dual_change)
+        Ok(changed)
     }
 
     /// Updates the duals of the single tree. This method takes into account both in-tree and
     /// cross-tree constraints. If possible, it also finds a cross-tree (+, +) edge of minimum slack
     /// and performs an augmentation.
-    pub(crate) fn update_duals_single<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    pub(crate) fn update_duals_single<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         tree: TreeId,
     ) -> Result<bool> {
         let start = Instant::now();
         let mut eps = Self::get_eps(state, tree);
-        let mut eps_augment = INFINITY;
+        let mut eps_augment = N::infinity();
         let mut augment_edge = None;
         for (tree_edge, direction) in state.arena.tree_edges(tree) {
             let opposite =
@@ -123,11 +121,11 @@ impl BlossomVDualUpdater {
                 }
             }
         }
-        eps = eps.min(eps_augment);
-        if eps > NO_PERFECT_MATCHING_THRESHOLD {
+        eps = eps.min_of(eps_augment);
+        if eps > N::no_matching_threshold() {
             return Err(GraphError::Infeasible);
         }
-        let mut delta = 0.0;
+        let mut delta = N::zero();
         if eps > state.arena.trees[tree].eps {
             delta = eps - state.arena.trees[tree].eps;
             state.arena.trees[tree].eps = eps;
@@ -139,7 +137,7 @@ impl BlossomVDualUpdater {
             BlossomVPrimalUpdater::augment(state, augment_edge);
             Ok(false)
         } else {
-            Ok(delta > DEFAULT_EPSILON)
+            Ok(delta > N::epsilon())
         }
     }
 
@@ -148,31 +146,31 @@ impl BlossomVDualUpdater {
     /// resulting dual change wrt. in-tree constraints. The computed value is always greater than or
     /// equal to the `tree.eps`, can violate the cross-tree constraints, and can be equal to
     /// `KolmogorovWeightedPerfectMatching#INFINITY`.
-    fn get_eps<G: Graph>(state: &BlossomVState<'_, G>, tree: TreeId) -> f64 {
+    fn get_eps<G: Graph, N: BlossomNumber>(state: &BlossomVState<G, N>, tree: TreeId) -> N {
         let value = &state.arena.trees[tree];
-        let mut eps = INFINITY;
+        let mut eps = N::infinity();
         if let Some((_, _, &edge)) = value.plus_infinity_edges.peek_entry() {
-            eps = eps.min(state.arena.edges[edge].slack);
+            eps = eps.min_of(state.arena.edges[edge].slack);
         }
         if let Some((_, _, &node)) = value.minus_blossoms.peek_entry() {
-            eps = eps.min(state.arena.nodes[node].dual);
+            eps = eps.min_of(state.arena.nodes[node].dual);
         }
         if let Some((_, _, &edge)) = value.plus_plus_edges.peek_entry() {
-            eps = eps.min(state.arena.edges[edge].slack / 2.0);
+            eps = eps.min_of(state.arena.edges[edge].slack.half());
         }
         eps
     }
 
     /// Updates duals by iterating through trees and greedily increasing their dual variables.
-    fn multiple_tree_fixed_delta<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    fn multiple_tree_fixed_delta<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
     ) -> Result<Option<EdgeId>> {
-        let mut eps = INFINITY;
-        let mut augment_eps = INFINITY;
+        let mut eps = N::infinity();
+        let mut augment_eps = N::infinity();
         let mut augment_edge = None;
         for root in Self::roots(state) {
             let tree = state.arena.nodes[root].tree.expect("root tree");
-            eps = eps.min(state.arena.trees[tree].accumulated_eps);
+            eps = eps.min_of(state.arena.trees[tree].accumulated_eps);
             let tree_eps = state.arena.trees[tree].eps;
             let mut outgoing = state.arena.trees[tree].first[0];
             while let Some(tree_edge) = outgoing {
@@ -181,7 +179,10 @@ impl BlossomVDualUpdater {
                         state.arena.tree_edges[tree_edge].head[0].expect("outgoing opposite tree");
                     let slack =
                         state.arena.edges[edge].slack - tree_eps - state.arena.trees[opposite].eps;
-                    eps = eps.min(slack / 2.0);
+                    // Two unrelated trees: the slack can be odd for integers. Rounding down keeps
+                    // the duals feasible; if nothing changes, the caller falls back to the
+                    // connected components, which always make progress.
+                    eps = eps.min_of(slack.half_floor());
                     if slack < augment_eps {
                         augment_eps = slack;
                         augment_edge = Some(edge);
@@ -195,11 +196,13 @@ impl BlossomVDualUpdater {
             let tree = state.arena.nodes[root].tree.expect("root tree");
             state.arena.trees[tree].accumulated_eps = eps;
         }
-        Ok((augment_eps <= 2.0 * eps).then_some(augment_edge).flatten())
+        Ok((augment_eps <= eps.double())
+            .then_some(augment_edge)
+            .flatten())
     }
 
-    fn update_connected_components<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    fn update_connected_components<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
     ) -> Result<Option<EdgeId>> {
         let roots = Self::roots(state);
         for root in &roots {
@@ -207,7 +210,7 @@ impl BlossomVDualUpdater {
             state.arena.trees[tree].next_tree = None;
         }
         let mut augment_edge = None;
-        let mut augment_eps = INFINITY;
+        let mut augment_eps = N::infinity();
         for root in roots {
             let start_tree = state.arena.nodes[root].tree.expect("root tree");
             if state.arena.trees[start_tree].next_tree.is_some() {
@@ -233,16 +236,16 @@ impl BlossomVDualUpdater {
                             }
                             value
                         } else {
-                            INFINITY
+                            N::infinity()
                         };
                     if state.arena.trees[opposite].next_tree.is_some()
                         && state.arena.trees[opposite].next_tree != Some(PROCESSED_TREE)
                     {
-                        eps = eps.min(plus_plus_eps / 2.0);
+                        eps = eps.min_of(plus_plus_eps.half());
                         continue;
                     }
 
-                    let mut plus_minus_eps = [INFINITY; 2];
+                    let mut plus_minus_eps = [N::infinity(); 2];
                     if let Some(edge) = Self::heap_min_plus_minus(state, tree_edge, direction) {
                         plus_minus_eps[direction] = state.arena.edges[edge].slack
                             - state.arena.trees[current_tree].eps
@@ -256,17 +259,17 @@ impl BlossomVDualUpdater {
                     let opposite_eps =
                         if state.arena.trees[opposite].next_tree == Some(PROCESSED_TREE) {
                             state.arena.trees[opposite].accumulated_eps
-                        } else if plus_minus_eps[0] > 0.0 && plus_minus_eps[1] > 0.0 {
-                            0.0
+                        } else if plus_minus_eps[0] > N::zero() && plus_minus_eps[1] > N::zero() {
+                            N::zero()
                         } else {
                             state.arena.trees[component_last].next_tree = Some(opposite);
                             component_last = opposite;
                             state.arena.trees[opposite].next_tree = Some(opposite);
-                            eps = eps.min(state.arena.trees[opposite].accumulated_eps);
+                            eps = eps.min_of(state.arena.trees[opposite].accumulated_eps);
                             continue;
                         };
-                    eps = eps.min(plus_plus_eps - opposite_eps);
-                    eps = eps.min(plus_minus_eps[direction] + opposite_eps);
+                    eps = eps.min_of(plus_plus_eps - opposite_eps);
+                    eps = eps.min_of(plus_minus_eps[direction] + opposite_eps);
                 }
                 let next = state.arena.trees[current_tree]
                     .next_tree
@@ -300,7 +303,7 @@ impl BlossomVDualUpdater {
             if augment_eps
                 - state.arena.trees[tree_a].accumulated_eps
                 - state.arena.trees[tree_b].accumulated_eps
-                <= 0.0
+                <= N::zero()
             {
                 return Ok(Some(edge));
             }
@@ -308,8 +311,8 @@ impl BlossomVDualUpdater {
         Ok(None)
     }
 
-    fn heap_min_plus_plus<G: Graph>(
-        state: &BlossomVState<'_, G>,
+    fn heap_min_plus_plus<G: Graph, N: BlossomNumber>(
+        state: &BlossomVState<G, N>,
         tree_edge: TreeEdgeId,
     ) -> Option<EdgeId> {
         state.arena.tree_edges[tree_edge]
@@ -318,8 +321,8 @@ impl BlossomVDualUpdater {
             .map(|(_, _, edge)| *edge)
     }
 
-    fn heap_min_plus_minus<G: Graph>(
-        state: &BlossomVState<'_, G>,
+    fn heap_min_plus_minus<G: Graph, N: BlossomNumber>(
+        state: &BlossomVState<G, N>,
         tree_edge: TreeEdgeId,
         direction: usize,
     ) -> Option<EdgeId> {
@@ -331,7 +334,7 @@ impl BlossomVDualUpdater {
         heap.peek_entry().map(|(_, _, edge)| *edge)
     }
 
-    fn roots<G: Graph>(state: &BlossomVState<'_, G>) -> Vec<usize> {
+    fn roots<G: Graph, N: BlossomNumber>(state: &BlossomVState<G, N>) -> Vec<usize> {
         let first = state.arena.nodes[state.root_sentinel].tree_sibling_next;
         first
             .into_iter()
@@ -343,8 +346,8 @@ impl BlossomVDualUpdater {
             .collect()
     }
 
-    fn require_finite_progress(eps: f64) -> Result<()> {
-        if eps > NO_PERFECT_MATCHING_THRESHOLD {
+    fn require_finite_progress<N: BlossomNumber>(eps: N) -> Result<()> {
+        if eps > N::no_matching_threshold() {
             Err(GraphError::Infeasible)
         } else {
             Ok(())
@@ -371,7 +374,7 @@ mod tests {
 
     fn edge<G: Graph<Vertex = i32>>(
         graph: &G,
-        state: &BlossomVState<'_, G>,
+        state: &BlossomVState<G, f64>,
         a: i32,
         b: i32,
     ) -> EdgeId {
@@ -402,7 +405,6 @@ mod tests {
                 DualUpdateStrategy::MultipleTreeFixedDelta,
             )
             .unwrap()
-                > 0.0
         );
         for root in BlossomVDualUpdater::roots(&state) {
             let tree = state.arena.nodes[root].tree.unwrap();

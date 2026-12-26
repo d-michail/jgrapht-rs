@@ -12,14 +12,14 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
-use crate::util::OrderedF64;
+use super::number::{BlossomNumber, Key};
 use rheaps::tree::{PairingHeap, TreeHandle};
 
 pub(crate) type NodeId = usize;
 pub(crate) type EdgeId = usize;
 pub(crate) type TreeId = usize;
 pub(crate) type TreeEdgeId = usize;
-pub(crate) type BlossomHeap = PairingHeap<OrderedF64, usize>;
+pub(crate) type BlossomHeap<N> = PairingHeap<Key<N>, usize>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Label {
@@ -28,7 +28,7 @@ pub(crate) enum Label {
     Infinity,
 }
 
-pub(crate) struct BlossomVNode {
+pub(crate) struct BlossomVNode<N> {
     pub(crate) handle: Option<TreeHandle>,
     pub(crate) is_tree_root: bool,
     pub(crate) is_blossom: bool,
@@ -37,7 +37,7 @@ pub(crate) struct BlossomVNode {
     pub(crate) is_marked: bool,
     pub(crate) label: Label,
     pub(crate) first: [Option<EdgeId>; 2],
-    pub(crate) dual: f64,
+    pub(crate) dual: N,
     pub(crate) matched: Option<EdgeId>,
     pub(crate) best_edge: Option<EdgeId>,
     pub(crate) tree: Option<TreeId>,
@@ -51,7 +51,7 @@ pub(crate) struct BlossomVNode {
     pub(crate) pos: usize,
 }
 
-impl BlossomVNode {
+impl<N: BlossomNumber> BlossomVNode<N> {
     pub(crate) fn new(pos: usize) -> Self {
         Self {
             handle: None,
@@ -62,7 +62,7 @@ impl BlossomVNode {
             is_marked: false,
             label: Label::Plus,
             first: [None; 2],
-            dual: 0.0,
+            dual: N::zero(),
             matched: None,
             best_edge: None,
             tree: None,
@@ -90,22 +90,22 @@ impl BlossomVNode {
     }
 }
 
-pub(crate) struct BlossomVEdge {
+pub(crate) struct BlossomVEdge<N> {
     pub(crate) pos: usize,
     pub(crate) handle: Option<TreeHandle>,
-    pub(crate) slack: f64,
+    pub(crate) slack: N,
     pub(crate) head_original: [Option<NodeId>; 2],
     pub(crate) head: [Option<NodeId>; 2],
     pub(crate) prev: [Option<EdgeId>; 2],
     pub(crate) next: [Option<EdgeId>; 2],
 }
 
-impl BlossomVEdge {
+impl<N: BlossomNumber> BlossomVEdge<N> {
     pub(crate) fn new(pos: usize) -> Self {
         Self {
             pos,
             handle: None,
-            slack: 0.0,
+            slack: N::zero(),
             head_original: [None; 2],
             head: [None; 2],
             prev: [None; 2],
@@ -114,81 +114,92 @@ impl BlossomVEdge {
     }
 }
 
-pub(crate) struct BlossomVTree {
+pub(crate) struct BlossomVTree<N> {
     pub(crate) active: bool,
     pub(crate) first: [Option<TreeEdgeId>; 2],
     pub(crate) current_edge: Option<TreeEdgeId>,
     pub(crate) current_direction: usize,
-    pub(crate) eps: f64,
-    pub(crate) accumulated_eps: f64,
+    pub(crate) eps: N,
+    pub(crate) accumulated_eps: N,
     pub(crate) root: NodeId,
     pub(crate) next_tree: Option<TreeId>,
-    pub(crate) plus_plus_edges: BlossomHeap,
-    pub(crate) plus_infinity_edges: BlossomHeap,
-    pub(crate) minus_blossoms: BlossomHeap,
+    pub(crate) plus_plus_edges: BlossomHeap<N>,
+    pub(crate) plus_infinity_edges: BlossomHeap<N>,
+    pub(crate) minus_blossoms: BlossomHeap<N>,
     pub(crate) id: usize,
 }
 
-impl BlossomVTree {
+impl<N: BlossomNumber> BlossomVTree<N> {
     fn new(root: NodeId, id: usize) -> Self {
         Self {
             active: true,
             first: [None; 2],
             current_edge: None,
             current_direction: 0,
-            eps: 0.0,
-            accumulated_eps: 0.0,
+            eps: N::zero(),
+            accumulated_eps: N::zero(),
             root,
             next_tree: None,
-            plus_plus_edges: BlossomHeap::new(),
-            plus_infinity_edges: BlossomHeap::new(),
-            minus_blossoms: BlossomHeap::new(),
+            plus_plus_edges: BlossomHeap::<N>::new(),
+            plus_infinity_edges: BlossomHeap::<N>::new(),
+            minus_blossoms: BlossomHeap::<N>::new(),
             id,
         }
     }
 }
 
-pub(crate) struct BlossomVTreeEdge {
+pub(crate) struct BlossomVTreeEdge<N> {
     pub(crate) active: bool,
     pub(crate) head: [Option<TreeId>; 2],
     pub(crate) prev: [Option<TreeEdgeId>; 2],
     pub(crate) next: [Option<TreeEdgeId>; 2],
-    pub(crate) plus_plus_edges: BlossomHeap,
-    pub(crate) plus_minus_edges_0: BlossomHeap,
-    pub(crate) plus_minus_edges_1: BlossomHeap,
+    pub(crate) plus_plus_edges: BlossomHeap<N>,
+    pub(crate) plus_minus_edges_0: BlossomHeap<N>,
+    pub(crate) plus_minus_edges_1: BlossomHeap<N>,
 }
 
-impl BlossomVTreeEdge {
+impl<N: BlossomNumber> BlossomVTreeEdge<N> {
     fn new() -> Self {
         Self {
             active: true,
             head: [None; 2],
             prev: [None; 2],
             next: [None; 2],
-            plus_plus_edges: BlossomHeap::new(),
-            plus_minus_edges_0: BlossomHeap::new(),
-            plus_minus_edges_1: BlossomHeap::new(),
+            plus_plus_edges: BlossomHeap::<N>::new(),
+            plus_minus_edges_0: BlossomHeap::<N>::new(),
+            plus_minus_edges_1: BlossomHeap::<N>::new(),
         }
     }
 }
 
-#[derive(Default)]
-pub(crate) struct BlossomArena {
-    pub(crate) nodes: Vec<BlossomVNode>,
-    pub(crate) edges: Vec<BlossomVEdge>,
-    pub(crate) trees: Vec<BlossomVTree>,
-    pub(crate) tree_edges: Vec<BlossomVTreeEdge>,
+pub(crate) struct BlossomArena<N> {
+    pub(crate) nodes: Vec<BlossomVNode<N>>,
+    pub(crate) edges: Vec<BlossomVEdge<N>>,
+    pub(crate) trees: Vec<BlossomVTree<N>>,
+    pub(crate) tree_edges: Vec<BlossomVTreeEdge<N>>,
     next_tree_debug_id: usize,
 }
 
-impl BlossomArena {
+impl<N> Default for BlossomArena<N> {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            trees: Vec::new(),
+            tree_edges: Vec::new(),
+            next_tree_debug_id: 0,
+        }
+    }
+}
+
+impl<N: BlossomNumber> BlossomArena<N> {
     pub(crate) fn add_node(&mut self, pos: usize) -> NodeId {
         let id = self.nodes.len();
         self.nodes.push(BlossomVNode::new(pos));
         id
     }
 
-    pub(crate) fn add_edge(&mut self, from: NodeId, to: NodeId, slack: f64, pos: usize) -> EdgeId {
+    pub(crate) fn add_edge(&mut self, from: NodeId, to: NodeId, slack: N, pos: usize) -> EdgeId {
         let edge = self.edges.len();
         let mut value = BlossomVEdge::new(pos);
         value.slack = slack;
@@ -278,7 +289,7 @@ impl BlossomArena {
         result
     }
 
-    pub(crate) fn edge_true_slack(&self, edge: EdgeId) -> f64 {
+    pub(crate) fn edge_true_slack(&self, edge: EdgeId) -> N {
         let mut result = self.edges[edge].slack;
         for endpoint in self.edges[edge].head.into_iter().flatten() {
             if let Some(tree) = self.nodes[endpoint].tree {
@@ -292,7 +303,7 @@ impl BlossomArena {
         result
     }
 
-    pub(crate) fn node_true_dual(&self, node: NodeId) -> f64 {
+    pub(crate) fn node_true_dual(&self, node: NodeId) -> N {
         let value = &self.nodes[node];
         if value.is_infinity() || !value.is_outer {
             value.dual
@@ -385,21 +396,21 @@ impl BlossomArena {
     pub(crate) fn add_plus_plus_edge(&mut self, tree: TreeId, edge: EdgeId) {
         let handle = self.trees[tree]
             .plus_plus_edges
-            .insert(OrderedF64(self.edges[edge].slack), edge);
+            .insert(Key(self.edges[edge].slack), edge);
         self.edges[edge].handle = Some(handle);
     }
 
     pub(crate) fn add_plus_infinity_edge(&mut self, tree: TreeId, edge: EdgeId) {
         let handle = self.trees[tree]
             .plus_infinity_edges
-            .insert(OrderedF64(self.edges[edge].slack), edge);
+            .insert(Key(self.edges[edge].slack), edge);
         self.edges[edge].handle = Some(handle);
     }
 
     pub(crate) fn add_minus_blossom(&mut self, tree: TreeId, blossom: NodeId) {
         let handle = self.trees[tree]
             .minus_blossoms
-            .insert(OrderedF64(self.nodes[blossom].dual), blossom);
+            .insert(Key(self.nodes[blossom].dual), blossom);
         self.nodes[blossom].handle = Some(handle);
     }
 
@@ -407,7 +418,7 @@ impl BlossomArena {
         &self,
         edge: TreeEdgeId,
         direction: usize,
-    ) -> &BlossomHeap {
+    ) -> &BlossomHeap<N> {
         if direction == 0 {
             &self.tree_edges[edge].plus_minus_edges_0
         } else {
@@ -419,7 +430,7 @@ impl BlossomArena {
         &self,
         edge: TreeEdgeId,
         direction: usize,
-    ) -> &BlossomHeap {
+    ) -> &BlossomHeap<N> {
         if direction == 0 {
             &self.tree_edges[edge].plus_minus_edges_1
         } else {
@@ -623,7 +634,7 @@ mod tests {
 
     #[test]
     fn add_tree_edge_preserves_java_direction() {
-        let mut arena = BlossomArena::default();
+        let mut arena = BlossomArena::<f64>::default();
         let n1 = arena.add_node(0);
         let n2 = arena.add_node(1);
         let t1 = arena.add_tree(n1);
@@ -636,7 +647,7 @@ mod tests {
 
     #[test]
     fn add_remove_and_move_incident_edges() {
-        let mut arena = BlossomArena::default();
+        let mut arena = BlossomArena::<f64>::default();
         let n1 = arena.add_node(0);
         let n2 = arena.add_node(1);
         let n3 = arena.add_node(2);
@@ -657,7 +668,7 @@ mod tests {
 
     #[test]
     fn incident_iterator_reports_direction() {
-        let mut arena = BlossomArena::default();
+        let mut arena = BlossomArena::<f64>::default();
         let from = arena.add_node(0);
         let to = arena.add_node(1);
         let edge = arena.add_edge(from, to, 0.0, 0);
@@ -669,7 +680,7 @@ mod tests {
 
     #[test]
     fn tree_edge_lists_and_heap_orientation() {
-        let mut arena = BlossomArena::default();
+        let mut arena = BlossomArena::<f64>::default();
         let nodes: Vec<_> = (0..5).map(|i| arena.add_node(i)).collect();
         let trees: Vec<_> = nodes.iter().map(|&n| arena.add_tree(n)).collect();
         let e1 = arena.add_tree_edge(trees[0], trees[1]);
@@ -700,7 +711,7 @@ mod tests {
 
     #[test]
     fn minus_blossom_is_inserted_in_tree_heap() {
-        let mut arena = BlossomArena::default();
+        let mut arena = BlossomArena::<f64>::default();
         let root = arena.add_node(0);
         let blossom = arena.add_node(1);
         let tree = arena.add_tree(root);
@@ -718,7 +729,7 @@ mod tests {
         );
     }
 
-    fn edge_set(arena: &BlossomArena, node: NodeId) -> HashSet<EdgeId> {
+    fn edge_set(arena: &BlossomArena<f64>, node: NodeId) -> HashSet<EdgeId> {
         arena
             .incident_edges(node)
             .into_iter()

@@ -12,10 +12,10 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
+use super::number::{BlossomNumber, Key};
 use super::state::BlossomVState;
 use super::types::{BlossomArena, EdgeId, Label, NodeId, TreeEdgeId, TreeId};
 use crate::graph::Graph;
-use crate::util::OrderedF64;
 use std::mem;
 use std::time::Instant;
 
@@ -77,8 +77,8 @@ impl BlossomVPrimalUpdater {
     /// - Add tree.eps to the slacks of all edges incident to the plus node
     ///
     /// If the `manyGrows` flag is true, performs recursive growing of the tree.
-    pub(crate) fn grow<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    pub(crate) fn grow<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         grow_edge: EdgeId,
         recursive_grow: bool,
         immediate_augment: bool,
@@ -154,7 +154,10 @@ impl BlossomVPrimalUpdater {
     ///
     /// These actions change only the surface graph. They don't change the nodes and edges in the
     /// pseudonodes.
-    pub(crate) fn augment<G: Graph>(state: &mut BlossomVState<'_, G>, edge: EdgeId) {
+    pub(crate) fn augment<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
+        edge: EdgeId,
+    ) {
         let start = Instant::now();
         for dir in 0..2 {
             let node = state.arena.edges[edge].head[dir].expect("augment edge endpoint");
@@ -182,8 +185,8 @@ impl BlossomVPrimalUpdater {
     ///   list of tree roots
     /// - Since the newly created blossom with "+" label can change the classification of edges,
     ///   their presence in heaps is updated
-    pub(crate) fn shrink<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    pub(crate) fn shrink<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         forming_edge: EdgeId,
         immediate_augment: bool,
     ) -> NodeId {
@@ -258,8 +261,8 @@ impl BlossomVPrimalUpdater {
     ///   even branch
     /// - The endpoints of some edges change their labels to "+" => their slacks are changed
     ///   according to the lazy delta spreading and their presence in heaps also changes
-    pub(crate) fn expand<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    pub(crate) fn expand<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         blossom: NodeId,
         immediate_augment: bool,
     ) {
@@ -343,8 +346,8 @@ impl BlossomVPrimalUpdater {
     ///
     /// **Note:** this branch may consist of only one node. In this case `blossomRoot` and
     /// `branchesEndpoint` are the same nodes
-    fn expand_even_branch<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    fn expand_even_branch<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         blossom_root: NodeId,
         branches_endpoint: NodeId,
         blossom: NodeId,
@@ -429,8 +432,8 @@ impl BlossomVPrimalUpdater {
     /// removing former (+, -) edges and creating new (+, inf) edges in the corresponding heaps. The
     /// method doesn't process the `blossomRoot` and `branchesEndpoint` as they belong to
     /// the even branch.
-    fn expand_odd_branch<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    fn expand_odd_branch<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         blossom_root: NodeId,
         branches_endpoint: NodeId,
         tree: TreeId,
@@ -464,8 +467,8 @@ impl BlossomVPrimalUpdater {
     ///
     /// Since one of endpoints of the edges previously incident to the blossom changes its label, we
     /// have to update the slacks of the boundary edges incindent to the `plusNode`.
-    fn expand_plus_node<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    fn expand_plus_node<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         plus: NodeId,
     ) -> Option<EdgeId> {
         let tree = state.arena.nodes[plus].tree.expect("plus node tree");
@@ -476,10 +479,10 @@ impl BlossomVPrimalUpdater {
             let opposite = state.arena.edges[edge].head[dir].expect("opposite endpoint");
             if state.arena.nodes[opposite].is_marked && state.arena.nodes[opposite].is_plus() {
                 if !state.arena.nodes[opposite].is_processed {
-                    state.arena.edges[edge].slack += 2.0 * eps;
+                    state.arena.edges[edge].slack += eps.double();
                 }
             } else if !state.arena.nodes[opposite].is_marked {
-                state.arena.edges[edge].slack += 2.0 * eps;
+                state.arena.edges[edge].slack += eps.double();
             } else if !state.arena.nodes[opposite].is_minus() {
                 state.arena.edges[edge].slack += eps;
             }
@@ -536,7 +539,10 @@ impl BlossomVPrimalUpdater {
 
     /// Expands a minus node from the odd branch. Changes the slacks of inner (-,-) and (-, inf)
     /// edges.
-    fn expand_minus_node<G: Graph>(state: &mut BlossomVState<'_, G>, minus: NodeId) {
+    fn expand_minus_node<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
+        minus: NodeId,
+    ) {
         let tree = state.arena.nodes[minus].tree.expect("minus node tree");
         let eps = state.arena.trees[tree].eps;
         state.arena.nodes[minus].dual += eps;
@@ -552,8 +558,8 @@ impl BlossomVPrimalUpdater {
     }
 
     /// Expands an infinity node from the odd branch
-    fn expand_infinity_node<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    fn expand_infinity_node<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         node: NodeId,
         old_tree: TreeId,
     ) {
@@ -582,7 +588,7 @@ impl BlossomVPrimalUpdater {
         }
     }
 
-    fn next_blossom_node(arena: &BlossomArena, node: NodeId) -> NodeId {
+    fn next_blossom_node<N: BlossomNumber>(arena: &BlossomArena<N>, node: NodeId) -> NodeId {
         let edge = arena.nodes[node]
             .blossom_sibling
             .expect("blossom sibling edge");
@@ -592,7 +598,10 @@ impl BlossomVPrimalUpdater {
     }
 
     /// Reverses the direction of blossomSibling references
-    fn reverse_blossom_siblings(arena: &mut BlossomArena, blossom_node: NodeId) {
+    fn reverse_blossom_siblings<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
+        blossom_node: NodeId,
+    ) {
         let mut previous_edge = arena.nodes[blossom_node]
             .blossom_sibling
             .expect("blossom sibling edge");
@@ -614,8 +623,8 @@ impl BlossomVPrimalUpdater {
 
     /// Checks whether the direction of blossomSibling references is suitable for the expand
     /// operation, i.e. an even branch goes from `blossomRoot` to `branchesEndpoint`.
-    fn forward_direction(
-        arena: &BlossomArena,
+    fn forward_direction<N: BlossomNumber>(
+        arena: &BlossomArena<N>,
         blossom_root: NodeId,
         branches_endpoint: NodeId,
     ) -> bool {
@@ -631,8 +640,8 @@ impl BlossomVPrimalUpdater {
     /// Updates the tree structure in the shrink operation. Moves the endpoints of the boundary edges
     /// to the `blossom`, moves the children of the nodes on the circuit to the blossom,
     /// updates edges's slacks and presence in heaps accordingly.
-    fn update_tree_structure<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    fn update_tree_structure<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         blossom_root: NodeId,
         forming_edge: EdgeId,
         blossom: NodeId,
@@ -692,8 +701,8 @@ impl BlossomVPrimalUpdater {
 
     /// Processes a plus node on an odd circuit in the shrink operation. Moves endpoints of the
     /// boundary edges, updates slacks of incident edges.
-    fn shrink_plus_node<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    fn shrink_plus_node<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         plus: NodeId,
         blossom: NodeId,
     ) -> Option<EdgeId> {
@@ -727,8 +736,8 @@ impl BlossomVPrimalUpdater {
 
     /// Processes a minus node from an odd circuit in the shrink operation. Moves the endpoints of
     /// the boundary edges, updates their slacks
-    fn shrink_minus_node<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    fn shrink_minus_node<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         minus: NodeId,
         blossom: NodeId,
     ) {
@@ -740,7 +749,7 @@ impl BlossomVPrimalUpdater {
             let opposite_tree = state.arena.nodes[opposite].tree;
             if !state.arena.nodes[opposite].is_marked {
                 state.arena.move_edge_tail(edge, minus, blossom);
-                state.arena.edges[edge].slack += 2.0 * eps;
+                state.arena.edges[edge].slack += eps.double();
                 if opposite_tree == Some(tree) {
                     if state.arena.nodes[opposite].is_plus() {
                         state.arena.add_plus_plus_edge(tree, edge);
@@ -791,7 +800,11 @@ impl BlossomVPrimalUpdater {
     /// **Note:** this method heavily relies on the property of the
     /// `BlossomVEdge.BlossomNodesIterator` that it returns the blossomRoot while processing
     /// the first branch (with direction 0).
-    fn set_blossom_siblings(arena: &mut BlossomArena, blossom_root: NodeId, forming_edge: EdgeId) {
+    fn set_blossom_siblings<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
+        blossom_root: NodeId,
+        forming_edge: EdgeId,
+    ) {
         let mut previous_edge = forming_edge;
         for (current, direction) in arena.blossom_nodes(blossom_root, forming_edge) {
             if direction == 0 {
@@ -807,7 +820,10 @@ impl BlossomVPrimalUpdater {
 
     /// Finds a blossom root of the circuit created by the `edge`. More precisely, finds an lca
     /// of `edge.head[0]` and `edge.head[1]`.
-    fn find_blossom_root(arena: &mut BlossomArena, forming_edge: EdgeId) -> NodeId {
+    fn find_blossom_root<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
+        forming_edge: EdgeId,
+    ) -> NodeId {
         let mut endpoints = [
             arena.edges[forming_edge].head[0].expect("forming edge endpoint"),
             arena.edges[forming_edge].head[1].expect("forming edge endpoint"),
@@ -854,7 +870,10 @@ impl BlossomVPrimalUpdater {
 
     /// Processes a minus node in the grow operation. Applies lazy delta spreading, adds new (-,+)
     /// cross-tree edges, removes former (+, inf) edges.
-    fn process_minus_node_grow<G: Graph>(state: &mut BlossomVState<'_, G>, minus: NodeId) {
+    fn process_minus_node_grow<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
+        minus: NodeId,
+    ) {
         let tree = state.arena.nodes[minus].tree.expect("minus node tree");
         let eps = state.arena.trees[tree].eps;
         state.arena.nodes[minus].dual += eps;
@@ -891,8 +910,8 @@ impl BlossomVPrimalUpdater {
     ///
     /// **Note:** the recursive grows must be done ofter the grow operation on the current edge is
     /// over. This ensures correct state of the heaps and the edges' slacks.
-    fn process_plus_node_grow<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    fn process_plus_node_grow<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         node: NodeId,
         recursive_grow: bool,
         immediate_augment: bool,
@@ -979,8 +998,8 @@ impl BlossomVPrimalUpdater {
     /// deletes unnecessary tree edges.
     ///
     /// This method doesn't change the nodes and edge contracted in the blossoms.
-    fn augment_branch<G: Graph>(
-        state: &mut BlossomVState<'_, G>,
+    fn augment_branch<G: Graph, N: BlossomNumber>(
+        state: &mut BlossomVState<G, N>,
         first_node: NodeId,
         augment_edge: EdgeId,
     ) {
@@ -1088,7 +1107,11 @@ impl BlossomVPrimalUpdater {
         state.tree_num -= 1;
     }
 
-    fn remove_tree_plus_plus(arena: &mut BlossomArena, tree: TreeId, edge: EdgeId) {
+    fn remove_tree_plus_plus<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
+        tree: TreeId,
+        edge: EdgeId,
+    ) {
         let handle = arena.edges[edge]
             .handle
             .expect("edge has plus-plus heap handle");
@@ -1098,7 +1121,11 @@ impl BlossomVPrimalUpdater {
             .expect("valid plus-plus handle");
     }
 
-    fn remove_tree_minus_blossom(arena: &mut BlossomArena, tree: TreeId, blossom: NodeId) {
+    fn remove_tree_minus_blossom<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
+        tree: TreeId,
+        blossom: NodeId,
+    ) {
         let handle = arena.nodes[blossom]
             .handle
             .expect("blossom has minus-blossom heap handle");
@@ -1108,7 +1135,11 @@ impl BlossomVPrimalUpdater {
             .expect("valid minus-blossom handle");
     }
 
-    fn remove_tree_plus_infinity(arena: &mut BlossomArena, tree: TreeId, edge: EdgeId) {
+    fn remove_tree_plus_infinity<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
+        tree: TreeId,
+        edge: EdgeId,
+    ) {
         let handle = arena.edges[edge]
             .handle
             .expect("edge has plus-infinity heap handle");
@@ -1118,14 +1149,22 @@ impl BlossomVPrimalUpdater {
             .expect("valid plus-infinity handle");
     }
 
-    fn add_tree_edge_plus_plus(arena: &mut BlossomArena, tree_edge: TreeEdgeId, edge: EdgeId) {
+    fn add_tree_edge_plus_plus<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
+        tree_edge: TreeEdgeId,
+        edge: EdgeId,
+    ) {
         let handle = arena.tree_edges[tree_edge]
             .plus_plus_edges
-            .insert(OrderedF64(arena.edges[edge].slack), edge);
+            .insert(Key(arena.edges[edge].slack), edge);
         arena.edges[edge].handle = Some(handle);
     }
 
-    fn remove_tree_edge_plus_plus(arena: &mut BlossomArena, tree_edge: TreeEdgeId, edge: EdgeId) {
+    fn remove_tree_edge_plus_plus<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
+        tree_edge: TreeEdgeId,
+        edge: EdgeId,
+    ) {
         let handle = arena.edges[edge].handle.expect("plus-plus heap handle");
         arena.tree_edges[tree_edge]
             .plus_plus_edges
@@ -1133,8 +1172,8 @@ impl BlossomVPrimalUpdater {
             .expect("valid plus-plus handle");
     }
 
-    fn add_tree_edge_minus_plus(
-        arena: &mut BlossomArena,
+    fn add_tree_edge_minus_plus<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
         tree_edge: TreeEdgeId,
         edge: EdgeId,
         direction: usize,
@@ -1144,11 +1183,11 @@ impl BlossomVPrimalUpdater {
         } else {
             &mut arena.tree_edges[tree_edge].plus_minus_edges_1
         };
-        arena.edges[edge].handle = Some(heap.insert(OrderedF64(arena.edges[edge].slack), edge));
+        arena.edges[edge].handle = Some(heap.insert(Key(arena.edges[edge].slack), edge));
     }
 
-    fn add_tree_edge_plus_minus(
-        arena: &mut BlossomArena,
+    fn add_tree_edge_plus_minus<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
         tree_edge: TreeEdgeId,
         edge: EdgeId,
         direction: usize,
@@ -1156,8 +1195,8 @@ impl BlossomVPrimalUpdater {
         Self::add_tree_edge_minus_plus(arena, tree_edge, edge, 1 - direction);
     }
 
-    fn remove_tree_edge_minus_plus(
-        arena: &mut BlossomArena,
+    fn remove_tree_edge_minus_plus<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
         tree_edge: TreeEdgeId,
         edge: EdgeId,
         direction: usize,
@@ -1172,8 +1211,8 @@ impl BlossomVPrimalUpdater {
         arena.edges[edge].handle = None;
     }
 
-    fn remove_tree_edge_plus_minus(
-        arena: &mut BlossomArena,
+    fn remove_tree_edge_plus_minus<N: BlossomNumber>(
+        arena: &mut BlossomArena<N>,
         tree_edge: TreeEdgeId,
         edge: EdgeId,
         direction: usize,
@@ -1201,7 +1240,7 @@ mod tests {
 
     fn internal_edge(
         graph: &UGraph<i32>,
-        state: &BlossomVState<'_, UGraph<i32>>,
+        state: &BlossomVState<UGraph<i32>, f64>,
         a: i32,
         b: i32,
     ) -> EdgeId {
@@ -1224,7 +1263,7 @@ mod tests {
                 InitializationType::None,
             ))
             .unwrap();
-        let node = |state: &BlossomVState<'_, UGraph<i32>>, vertex| {
+        let node = |state: &BlossomVState<UGraph<i32>, f64>, vertex| {
             state
                 .graph_vertices
                 .iter()

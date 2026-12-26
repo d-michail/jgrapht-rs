@@ -17,6 +17,7 @@
 mod dual;
 mod initializer;
 mod matching;
+mod number;
 mod options;
 mod perfect;
 mod primal;
@@ -25,6 +26,7 @@ mod state;
 mod types;
 
 pub use matching::KolmogorovWeightedMatching;
+pub use number::BlossomNumber;
 pub use options::{BlossomVOptions, DualUpdateStrategy, InitializationType, ObjectiveSense};
 pub use perfect::{
     BLOSSOM_V_EPSILON, BLOSSOM_V_INFINITY, BlossomVDualSolution, KolmogorovWeightedPerfectMatching,

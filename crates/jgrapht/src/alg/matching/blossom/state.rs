@@ -12,6 +12,7 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
+use super::number::BlossomNumber;
 use super::options::BlossomVOptions;
 use super::types::BlossomArena;
 use crate::graph::Graph;
@@ -71,9 +72,8 @@ impl BlossomVStatistics {
     }
 }
 
-pub(crate) struct BlossomVState<'g, G: Graph> {
-    pub(crate) graph: &'g G,
-    pub(crate) arena: BlossomArena,
+pub(crate) struct BlossomVState<G: Graph, N: BlossomNumber> {
+    pub(crate) arena: BlossomArena<N>,
     pub(crate) node_num: usize,
     pub(crate) edge_num: usize,
     pub(crate) tree_num: usize,
@@ -83,6 +83,9 @@ pub(crate) struct BlossomVState<'g, G: Graph> {
     pub(crate) options: BlossomVOptions,
     pub(crate) graph_vertices: Vec<G::Vertex>,
     pub(crate) graph_edges: Vec<G::Edge>,
-    pub(crate) min_edge_weight: f64,
+    pub(crate) min_edge_weight: N,
+    /// The weight of every edge in `graph_edges` as the algorithm sees it: negated for
+    /// maximization and doubled for integers.
+    pub(crate) weights: Vec<N>,
     pub(crate) root_sentinel: usize,
 }

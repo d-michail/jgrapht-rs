@@ -12,18 +12,15 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR LGPL-2.1-or-later
 
+use super::number::{BlossomNumber, Key};
 use super::options::{BlossomVOptions, InitializationType};
 use super::state::{BlossomVState, BlossomVStatistics};
 use super::types::{BlossomArena, BlossomHeap, EdgeId, Label, NodeId};
 use crate::error::{GraphError, Result};
 use crate::graph::Graph;
 use crate::graph::GraphExt;
-use crate::util::OrderedF64;
 use std::borrow::Borrow;
 use std::collections::HashMap;
-
-const INFINITY: f64 = 1e100;
-const NO_PERFECT_MATCHING_THRESHOLD: f64 = 1e10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FractionalAction {
@@ -62,28 +59,31 @@ enum FractionalAction {
 ///   we have to require the variables $x_e$ to be $0$ or $1$. For more information on this type of
 ///   initialization, see: *David Applegate and William J. Cook. \Solving Large-Scale Matching
 ///   Problems". In: Network Flows And Matching. 1991.*
-pub(crate) struct BlossomVInitializer<'g, G: Graph> {
+pub(crate) struct BlossomVInitializer<'g, G: Graph, N: BlossomNumber> {
     graph: &'g G,
-    weight_scale: f64,
+    /// The weight of every edge, in the order of `edges_cloned`, already negated for maximisation.
+    weights: Vec<N>,
 }
 
-impl<'g, G: Graph> BlossomVInitializer<'g, G> {
-    #[cfg(test)]
+#[cfg(test)]
+impl<'g, G: Graph> BlossomVInitializer<'g, G, f64> {
+    /// Takes the weights from the graph.
     pub(crate) fn new(graph: &'g G) -> Self {
-        Self {
-            graph,
-            weight_scale: 1.0,
-        }
+        let weights = graph
+            .edges()
+            .map(|edge| graph.weight_of(edge.borrow()))
+            .collect();
+        Self::with_weights(graph, weights)
+    }
+}
+
+impl<'g, G: Graph, N: BlossomNumber> BlossomVInitializer<'g, G, N> {
+    /// Uses the given weights, one for every edge in the iteration order of the graph.
+    pub(crate) fn with_weights(graph: &'g G, weights: Vec<N>) -> Self {
+        Self { graph, weights }
     }
 
-    pub(crate) fn with_weight_scale(graph: &'g G, weight_scale: f64) -> Self {
-        Self {
-            graph,
-            weight_scale,
-        }
-    }
-
-    pub(crate) fn initialize(&self, options: BlossomVOptions) -> Result<BlossomVState<'g, G>> {
+    pub(crate) fn initialize(&self, options: BlossomVOptions) -> Result<BlossomVState<G, N>> {
         match options.initialization_type() {
             InitializationType::None => Ok(self.simple_initialization(options)),
             InitializationType::Greedy => Ok(self.greedy_initialization(options)),
@@ -94,7 +94,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
     fn fractional_matching_initialization(
         &self,
         options: BlossomVOptions,
-    ) -> Result<BlossomVState<'g, G>> {
+    ) -> Result<BlossomVState<G, N>> {
         let mut state = self.init_graph(options);
         self.init_greedy(&mut state);
         self.allocate_trees(&mut state);
@@ -103,7 +103,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
         Ok(state)
     }
 
-    fn simple_initialization(&self, options: BlossomVOptions) -> BlossomVState<'g, G> {
+    fn simple_initialization(&self, options: BlossomVOptions) -> BlossomVState<G, N> {
         let mut state = self.init_graph(options);
         for node in &mut state.arena.nodes {
             node.is_outer = true;
@@ -114,7 +114,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
         state
     }
 
-    fn greedy_initialization(&self, options: BlossomVOptions) -> BlossomVState<'g, G> {
+    fn greedy_initialization(&self, options: BlossomVOptions) -> BlossomVState<G, N> {
         let mut state = self.init_graph(options);
         state.tree_num = self.init_greedy(&mut state);
         self.allocate_trees(&mut state);
@@ -122,7 +122,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
         state
     }
 
-    fn init_graph(&self, options: BlossomVOptions) -> BlossomVState<'g, G> {
+    fn init_graph(&self, options: BlossomVOptions) -> BlossomVState<G, N> {
         let node_num = self.graph.vertex_count();
         let graph_vertices: Vec<_> = self.graph.vertices_cloned().collect();
         let mut vertex_map = HashMap::with_capacity(node_num);
@@ -133,17 +133,25 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
         }
         let root_sentinel = arena.add_node(node_num);
 
-        let min_edge_weight = self
-            .graph
-            .edges()
-            .map(|edge| {
-                let edge = edge.borrow();
-                self.weight_scale * self.graph.weight_of(edge)
+        let weights: Vec<N> = self
+            .weights
+            .iter()
+            .map(|&weight| {
+                if N::DOUBLES_WEIGHTS {
+                    weight.double()
+                } else {
+                    weight
+                }
             })
-            .min_by(f64::total_cmp)
-            .unwrap_or(0.0);
+            .collect();
+        let min_edge_weight = weights
+            .iter()
+            .copied()
+            .min_by(N::total_cmp)
+            .unwrap_or(N::zero());
         let mut graph_edges = Vec::with_capacity(self.graph.edge_count());
-        for edge in self.graph.edges() {
+        let mut edge_weights = Vec::with_capacity(self.graph.edge_count());
+        for (index, edge) in self.graph.edges().enumerate() {
             let edge = edge.borrow();
             let source_vertex = self.graph.edge_source(edge).expect("graph edge source");
             let target_vertex = self.graph.edge_target(edge).expect("graph edge target");
@@ -153,18 +161,13 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
                 continue;
             }
             let position = graph_edges.len();
-            arena.add_edge(
-                source,
-                target,
-                self.weight_scale * self.graph.weight_of(edge) - min_edge_weight,
-                position,
-            );
+            arena.add_edge(source, target, weights[index] - min_edge_weight, position);
             graph_edges.push(edge.clone());
+            edge_weights.push(weights[index]);
         }
         let edge_num = graph_edges.len();
 
         BlossomVState {
-            graph: self.graph,
             arena,
             node_num,
             edge_num,
@@ -176,18 +179,19 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
             graph_vertices,
             graph_edges,
             min_edge_weight,
+            weights: edge_weights,
             root_sentinel,
         }
     }
 
-    fn init_greedy(&self, state: &mut BlossomVState<'g, G>) -> usize {
+    fn init_greedy(&self, state: &mut BlossomVState<G, N>) -> usize {
         for node in &mut state.arena.nodes[..state.node_num] {
-            node.dual = f64::INFINITY;
+            node.dual = N::infinity();
         }
         for edge in 0..state.edge_num {
             let slack = state.arena.edges[edge].slack;
             for node in state.arena.edges[edge].head.into_iter().flatten() {
-                state.arena.nodes[node].dual = state.arena.nodes[node].dual.min(slack);
+                state.arena.nodes[node].dual = state.arena.nodes[node].dual.min_of(slack);
             }
         }
 
@@ -197,12 +201,12 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
             };
             if !state.arena.nodes[source].is_outer {
                 state.arena.nodes[source].is_outer = true;
-                state.arena.nodes[source].dual /= 2.0;
+                state.arena.nodes[source].dual = state.arena.nodes[source].dual.half();
             }
             state.arena.edges[edge].slack -= state.arena.nodes[source].dual;
             if !state.arena.nodes[target].is_outer {
                 state.arena.nodes[target].is_outer = true;
-                state.arena.nodes[target].dual /= 2.0;
+                state.arena.nodes[target].dual = state.arena.nodes[target].dual.half();
             }
             state.arena.edges[edge].slack -= state.arena.nodes[target].dual;
         }
@@ -216,8 +220,8 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
             let min_slack = incident
                 .iter()
                 .map(|&(edge, _)| state.arena.edges[edge].slack)
-                .min_by(f64::total_cmp)
-                .unwrap_or(f64::INFINITY);
+                .min_by(N::total_cmp)
+                .unwrap_or(N::infinity());
             state.arena.nodes[node].dual += min_slack;
             for (edge, dir) in incident {
                 let opposite = state.arena.edges[edge].head[dir].expect("opposite endpoint");
@@ -239,20 +243,20 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
 
     fn add_best_edge(
         &self,
-        state: &mut BlossomVState<'g, G>,
-        heap: &mut BlossomHeap,
+        state: &mut BlossomVState<G, N>,
+        heap: &mut BlossomHeap<N>,
         node: NodeId,
         edge: EdgeId,
     ) {
-        let handle = heap.insert(OrderedF64(state.arena.edges[edge].slack), edge);
+        let handle = heap.insert(Key(state.arena.edges[edge].slack), edge);
         state.arena.edges[edge].handle = Some(handle);
         state.arena.nodes[node].best_edge = Some(edge);
     }
 
     fn remove_best_edge(
         &self,
-        state: &mut BlossomVState<'g, G>,
-        heap: &mut BlossomHeap,
+        state: &mut BlossomVState<G, N>,
+        heap: &mut BlossomHeap<N>,
         node: NodeId,
     ) {
         let edge = state.arena.nodes[node]
@@ -268,10 +272,10 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
 
     fn update_fractional_duals(
         &self,
-        state: &mut BlossomVState<'g, G>,
-        heap: &mut BlossomHeap,
+        state: &mut BlossomVState<G, N>,
+        heap: &mut BlossomHeap<N>,
         root: NodeId,
-        eps: f64,
+        eps: N,
     ) {
         for plus in state.arena.tree_nodes(root) {
             if !state.arena.nodes[plus].is_processed {
@@ -307,7 +311,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
 
     fn expand_fractional_cycle(
         &self,
-        state: &mut BlossomVState<'g, G>,
+        state: &mut BlossomVState<G, N>,
         node: NodeId,
         matched: Option<EdgeId>,
     ) {
@@ -346,7 +350,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
         }
     }
 
-    fn finish_fractional(&self, state: &mut BlossomVState<'g, G>) -> usize {
+    fn finish_fractional(&self, state: &mut BlossomVState<G, N>) -> usize {
         let mut previous_root = state.root_sentinel;
         state.arena.nodes[state.root_sentinel].tree_sibling_next = None;
         let mut tree_num = 0;
@@ -370,12 +374,12 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
 
     fn handle_fractional_infinity_edge(
         &self,
-        state: &mut BlossomVState<'g, G>,
-        heap: &mut BlossomHeap,
+        state: &mut BlossomVState<G, N>,
+        heap: &mut BlossomHeap<N>,
         edge: EdgeId,
         direction: usize,
-        eps: f64,
-        critical_eps: f64,
+        eps: N,
+        critical_eps: N,
     ) {
         let in_tree = state.arena.edges[edge].head[1 - direction].expect("tree endpoint");
         let opposite = state.arena.edges[edge].head[direction].expect("infinity endpoint");
@@ -409,7 +413,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
 
     fn find_fractional_blossom_root(
         &self,
-        state: &mut BlossomVState<'g, G>,
+        state: &mut BlossomVState<G, N>,
         forming_edge: EdgeId,
     ) -> NodeId {
         let [Some(a), Some(b)] = state.arena.edges[forming_edge].head else {
@@ -454,7 +458,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
 
     fn augment_fractional_branch(
         &self,
-        state: &mut BlossomVState<'g, G>,
+        state: &mut BlossomVState<G, N>,
         root: NodeId,
         branch_start: NodeId,
         augment_edge: EdgeId,
@@ -487,7 +491,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
 
     fn shrink_fractional_cycle(
         &self,
-        state: &mut BlossomVState<'g, G>,
+        state: &mut BlossomVState<G, N>,
         forming_edge: EdgeId,
         tree_root: NodeId,
     ) {
@@ -536,8 +540,8 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
         }
     }
 
-    fn init_fractional(&self, state: &mut BlossomVState<'g, G>) -> Result<usize> {
-        let mut heap = BlossomHeap::new();
+    fn init_fractional(&self, state: &mut BlossomVState<G, N>) -> Result<usize> {
+        let mut heap = BlossomHeap::<N>::new();
         let mut root = state.arena.nodes[state.root_sentinel].tree_sibling_next;
         while let Some(tree_root) = root {
             let next_root = state.arena.nodes[tree_root].tree_sibling_next;
@@ -548,10 +552,10 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
 
             let mut current = tree_root;
             let mut branch_root = current;
-            let mut branch_eps = 0.0;
+            let mut branch_eps = N::zero();
             let mut action = FractionalAction::None;
             let mut critical_edge = None;
-            let mut critical_eps = INFINITY;
+            let mut critical_eps = N::infinity();
             let mut critical_direction = 0;
             let mut primal_operation = false;
 
@@ -576,9 +580,9 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
                             if !state.arena.nodes[opposite].is_processed {
                                 slack += branch_eps;
                             }
-                            if 2.0 * critical_eps > slack || critical_edge.is_none() {
+                            if critical_eps.double() > slack || critical_edge.is_none() {
                                 action = FractionalAction::Shrink;
-                                critical_eps = slack / 2.0;
+                                critical_eps = slack.half();
                                 critical_edge = Some(edge);
                                 critical_direction = direction;
                                 if critical_eps <= branch_eps {
@@ -638,7 +642,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
                 } else if current == branch_root {
                     let min_edge = heap.peek_entry().map(|(_, _, edge)| *edge);
                     if min_edge.is_none_or(|edge| state.arena.edges[edge].slack >= critical_eps) {
-                        if critical_eps > NO_PERFECT_MATCHING_THRESHOLD {
+                        if critical_eps > N::no_matching_threshold() {
                             return Err(GraphError::Infeasible);
                         }
                         branch_eps = critical_eps;
@@ -701,7 +705,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
         Ok(self.finish_fractional(state))
     }
 
-    fn allocate_trees(&self, state: &mut BlossomVState<'g, G>) {
+    fn allocate_trees(&self, state: &mut BlossomVState<G, N>) {
         let mut last_root = state.root_sentinel;
         for node in 0..state.node_num {
             if state.arena.nodes[node].is_plus() {
@@ -714,7 +718,7 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
         state.arena.nodes[last_root].tree_sibling_next = None;
     }
 
-    fn init_auxiliary_graph(&self, state: &mut BlossomVState<'g, G>) {
+    fn init_auxiliary_graph(&self, state: &mut BlossomVState<G, N>) {
         let mut root = state.arena.nodes[state.root_sentinel].tree_sibling_next;
         while let Some(current_root) = root {
             let tree = state.arena.nodes[current_root].tree.expect("root tree");
@@ -749,10 +753,10 @@ impl<'g, G: Graph> BlossomVInitializer<'g, G> {
         }
     }
 
-    fn add_tree_edge_plus_plus(&self, arena: &mut BlossomArena, tree_edge: usize, edge: EdgeId) {
+    fn add_tree_edge_plus_plus(&self, arena: &mut BlossomArena<N>, tree_edge: usize, edge: EdgeId) {
         let handle = arena.tree_edges[tree_edge]
             .plus_plus_edges
-            .insert(crate::util::OrderedF64(arena.edges[edge].slack), edge);
+            .insert(Key(arena.edges[edge].slack), edge);
         arena.edges[edge].handle = Some(handle);
     }
 }

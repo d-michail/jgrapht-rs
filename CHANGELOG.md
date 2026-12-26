@@ -7,10 +7,20 @@ version.
 
 ## [Unreleased]
 
-More cases in which `jgrapht-io` lost data without an error or wrote files that cannot be read.
+Exact Blossom V matchings with integer weights, and more cases in which `jgrapht-io` lost data
+without an error or wrote files that cannot be read.
+
+### Added
+
+- `KolmogorovWeightedPerfectMatching`, `KolmogorovWeightedMatching` and `BlossomVDualSolution` have
+  a type parameter for the number type, `f64` by default. With `i64` or `i128` the computation is
+  exact: `with_weights` takes the weights, `exact_weight` returns the weight of the matching. The
+  new sealed trait `BlossomNumber` describes the number types.
 
 ### Fixed
 
+- `KolmogorovWeightedPerfectMatching::dual_solution` could contain a blossom that had been expanded
+  during the run, with a dual of the wrong sign. The matchings were not affected.
 - GEXF export writes the attribute `label` of a vertex as its label. It wrote the identifier and
   dropped the attribute. Vertices without the attribute are still labelled with the identifier.
 - DOT export quotes attribute names, and values of type `AttributeType::Identifier`, that are not DOT
