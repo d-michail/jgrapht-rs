@@ -211,10 +211,7 @@ impl<V: Clone + Eq + Hash> Forest<V> {
     }
 
     fn check(&self, v: &V) -> Result<usize> {
-        self.index
-            .get(v)
-            .copied()
-            .map_or_else(|| Err(GraphError::VertexNotFound), Ok)
+        self.index.get(v).copied().ok_or(GraphError::VertexNotFound)
     }
 
     fn is_ancestor(&self, ancestor: usize, descendant: usize) -> bool {
