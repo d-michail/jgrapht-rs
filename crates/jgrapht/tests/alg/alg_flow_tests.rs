@@ -1268,6 +1268,62 @@ mod capacity_scaling_minimum_cost_flow_test {
     }
 
     #[test]
+    fn custom_arc_costs_choose_cheapest_route() {
+        for scaling_factor in 1..=5 {
+            let mut graph = DiGraph::<i32>::simple().weighted();
+            graph.add_vertices(0..3);
+            let mut add = |u, v, w| graph.add_weighted_edge(&u, &v, w).unwrap().unwrap();
+            let direct = add(0, 1, 1.0);
+            let first = add(0, 2, 10.0);
+            let second = add(2, 1, 10.0);
+            let problem = MinimumCostFlowNetwork::with_costs(
+                &graph,
+                |v| match v {
+                    0 => 1,
+                    1 => -1,
+                    _ => 0,
+                },
+                |_| 1,
+                |_| 0,
+                |e| if *e == direct { 8.0 } else { 1.0 },
+            );
+            let solution = CapacityScalingMinimumCostFlow::with_scaling_factor(scaling_factor)
+                .solve(&problem)
+                .unwrap();
+            let flow = solution.flow();
+            assert!((flow.cost - 2.0).abs() <= EPS);
+            assert!(flow.flow(&direct).unwrap().abs() <= EPS);
+            assert!((flow.flow(&first).unwrap() - 1.0).abs() <= EPS);
+            assert!((flow.flow(&second).unwrap() - 1.0).abs() <= EPS);
+        }
+    }
+
+    #[test]
+    fn custom_arc_cost_sign_with_lower_bound() {
+        for (graph_cost, arc_cost) in [(10.0, -3.0), (-10.0, 3.0)] {
+            let mut graph = DiGraph::<i32>::simple().weighted();
+            graph.add_vertices(0..2);
+            let edge = graph
+                .add_weighted_edge(&0, &1, graph_cost)
+                .unwrap()
+                .unwrap();
+            let problem = MinimumCostFlowNetwork::with_costs(
+                &graph,
+                |v| if *v == 0 { 3 } else { -3 },
+                |_| 5,
+                |_| 2,
+                |_| arc_cost,
+            );
+            let solution = CapacityScalingMinimumCostFlow::new()
+                .solve(&problem)
+                .unwrap();
+            let flow = solution.flow();
+            assert!((flow.flow(&edge).unwrap() - 3.0).abs() <= EPS);
+            assert!((flow.cost - 3.0 * arc_cost).abs() <= EPS);
+        }
+    }
+
+    #[test]
     fn rejects_bad_problems() {
         // undirected network
         let g = UGraph::<i32>::simple().weighted();

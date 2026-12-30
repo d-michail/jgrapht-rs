@@ -997,8 +997,17 @@ impl<V> VertexScoringAlgorithm<V, usize> for Coreness<V> {
 /// and A. D. Perry (1949). "A method of matrix analysis of group structure". Psychometrika. 14 (1):
 /// 95–116. doi:10.1007/BF02289146*.
 ///
-/// The running time is $O(|V| + \Delta(G)^2)$ where $|V|$ is the number of vertices and $\Delta(G)$
-/// is the maximum degree of a vertex. The space complexity is $O(|V|)$.
+/// The local coefficient of a vertex $v$ checks every ordered pair of its neighbours for an edge.
+/// With constant-time edge lookup this takes $O(1 + d(v)^2)$ time, where $d(v)$ is the degree of
+/// $v$; a graph that scans an adjacency list for the lookup adds the length of that list as a
+/// factor.
+///
+/// All local coefficients, which [`new`](Self::new) computes, or their average take
+/// $O(|V| + \sum_{v \in V} d(v)^2)$ time under the same assumption, bounded by
+/// $O(|V|(1 + \Delta(G)^2))$ for maximum degree $\Delta(G)$. The local scores use $O(|V|)$ space.
+///
+/// The global coefficient is computed separately, from the
+/// [number of triangles](crate::alg::metrics::number_of_triangles).
 ///
 /// # Rust notes
 ///

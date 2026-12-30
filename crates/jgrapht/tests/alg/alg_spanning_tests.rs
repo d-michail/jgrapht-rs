@@ -534,6 +534,25 @@ mod esau_williams {
         EsauWilliams::new(g, 0, capacity, demands, ops)
     }
 
+    /// The root needs no demand and gets no partition label, also when it is an equal value and
+    /// not the graph's own instance.
+    #[test]
+    fn test_equal_but_distinct_root() {
+        let mut graph = UGraph::<String>::simple().weighted();
+        graph.add_vertices([s("root"), s("leaf")]);
+        let edge = graph
+            .add_weighted_edge(&s("root"), &s("leaf"), 1.0)
+            .unwrap()
+            .unwrap();
+        let demands = HashMap::from([(s("leaf"), 1.0)]);
+        let tree = EsauWilliams::new(&graph, s("root"), 1.0, demands, 1)
+            .unwrap()
+            .capacitated_spanning_tree()
+            .unwrap();
+        assert_eq!(tree.edges.iter().collect::<Vec<_>>(), [&edge]);
+        assert_eq!(tree.labels.keys().collect::<Vec<_>>(), ["leaf"]);
+    }
+
     #[test]
     fn test_instance_1() {
         let g = complete(7, &INSTANCE_1, None);

@@ -254,6 +254,24 @@ macro_rules! lca_tree_tests {
                 }
             }
 
+            /// The jumps must be able to climb from the deepest vertex to the root.
+            #[test]
+            fn test_long_chain_with_leaf_at_root() {
+                for depth in 1..=70 {
+                    let leaf = depth + 1;
+                    let mut g = UGraph::<i32>::simple();
+                    g.add_vertices(0..=leaf);
+                    for i in 1..=depth {
+                        g.add_edge(&(i - 1), &i).unwrap();
+                    }
+                    g.add_edge(&0, &leaf).unwrap();
+                    let alg = $solver(&g, &[0]).unwrap();
+                    for (a, b) in [(depth, leaf), (leaf, depth)] {
+                        assert_eq!(alg.lca(&a, &b).unwrap(), Some(0), "depth {depth}");
+                    }
+                }
+            }
+
             #[test]
             fn test_binary_tree() {
                 let g = string_graph(

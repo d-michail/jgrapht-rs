@@ -1173,9 +1173,116 @@ mod cycle_detector_test {
 
 mod cycles_test {
     use super::*;
-    use jgrapht::alg::cycle::simple_cycle_to_graph_path;
+    use jgrapht::alg::cycle::{
+        DirectedSimpleCycles, JohnsonSimpleCycles, shortest_directed_cycle_through,
+        simple_cycle_to_graph_path,
+    };
     use jgrapht::graph::GraphExt;
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
     use std::collections::HashSet;
+
+    #[test]
+    fn shortest_directed_cycle_through_vertex() {
+        let mut g = DiGraph::<&str>::pseudo().weighted();
+        g.add_vertices(["a", "b", "c"]);
+        let mut last = None;
+        for (u, v, w) in [
+            ("a", "a", 9.0),
+            ("a", "b", 1.0),
+            ("b", "a", 5.0),
+            ("b", "c", 1.0),
+            ("c", "a", 8.0),
+            ("c", "a", 1.0),
+        ] {
+            last = g.add_weighted_edge(&u, &v, w).unwrap();
+        }
+        let cycle = shortest_directed_cycle_through(&g, &"a").unwrap().unwrap();
+        assert_eq!(cycle.vertex_list(), ["a", "b", "c", "a"]);
+        assert_eq!(cycle.edge_list().last(), last.as_ref());
+        assert_eq!(cycle.weight(), 3.0);
+        cycle.verify(&g).unwrap();
+    }
+
+    #[test]
+    fn shortest_directed_cycle_is_self_loop() {
+        let mut g = DiGraph::<i32>::pseudo().weighted();
+        g.add_vertex(0);
+        let edge = g.add_weighted_edge(&0, &0, 0.0).unwrap().unwrap();
+        let cycle = shortest_directed_cycle_through(&g, &0).unwrap().unwrap();
+        assert_eq!(cycle.vertex_list(), [0, 0]);
+        assert_eq!(cycle.edge_list(), [edge]);
+        assert_eq!(cycle.weight(), 0.0);
+    }
+
+    #[test]
+    fn no_directed_cycle_through_vertex() {
+        let mut g = DiGraph::<i32>::simple();
+        for (a, b) in [(0, 1), (1, 2), (2, 1), (3, 0)] {
+            add(&mut g, a, b);
+        }
+        assert!(shortest_directed_cycle_through(&g, &0).unwrap().is_none());
+        assert!(shortest_directed_cycle_through(&g, &3).unwrap().is_none());
+        let cycle = shortest_directed_cycle_through(&g, &1).unwrap().unwrap();
+        assert_eq!(cycle.weight(), 2.0);
+    }
+
+    #[test]
+    fn shortest_directed_cycle_reports_bad_input() {
+        for weight in [-1.0, f64::NAN] {
+            let mut g = DiGraph::<i32>::simple().weighted();
+            g.add_vertices([0, 1]);
+            g.add_weighted_edge(&0, &1, 1.0).unwrap();
+            g.add_weighted_edge(&1, &0, weight).unwrap();
+            assert!(matches!(
+                shortest_directed_cycle_through(&g, &0),
+                Err(GraphError::InvalidWeight(_))
+            ));
+            assert!(matches!(
+                shortest_directed_cycle_through(&g, &7),
+                Err(GraphError::VertexNotFound)
+            ));
+        }
+    }
+
+    /// Compares with the lightest of all simple cycles through the vertex.
+    #[test]
+    fn shortest_directed_cycle_matches_enumeration() {
+        let mut rng = StdRng::seed_from_u64(1446);
+        for _ in 0..100 {
+            let mut g = DiGraph::<i32>::simple().weighted();
+            g.add_vertices(0..7);
+            for a in 0..7 {
+                for b in 0..7 {
+                    if a != b && rng.random_range(0..10) < 3 {
+                        let w = rng.random_range(0..20) as f64;
+                        g.add_weighted_edge(&a, &b, w).unwrap();
+                    }
+                }
+            }
+            let cycles = JohnsonSimpleCycles::new(&g)
+                .unwrap()
+                .find_simple_cycles()
+                .unwrap();
+            for v in 0..7 {
+                let expected = cycles
+                    .iter()
+                    .filter(|c| c.contains(&v))
+                    .map(|c| {
+                        (0..c.len())
+                            .map(|i| (&c[i], &c[(i + 1) % c.len()]))
+                            .map(|(a, b)| g.weight_of(g.edge_between(a, b).unwrap()))
+                            .sum::<f64>()
+                    })
+                    .min_by(f64::total_cmp);
+                let cycle = shortest_directed_cycle_through(&g, &v).unwrap();
+                assert_eq!(cycle.as_ref().map(|c| c.weight()), expected);
+                if let Some(cycle) = cycle {
+                    cycle.verify(&g).unwrap();
+                }
+            }
+        }
+    }
 
     fn add<G: GraphMut<Vertex = i32>>(g: &mut G, a: i32, b: i32) -> G::Edge {
         g.add_vertex(a);

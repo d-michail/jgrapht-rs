@@ -82,6 +82,9 @@ fn cycles_do_not_panic() {
         let _ = SzwarcfiterLauerSimpleCycles::with_graph(g).find_simple_cycles();
         let _ = HawickJamesSimpleCycles::with_graph(g).find_simple_cycles();
         let _ = HowardMinimumMeanCycle::new(g).cycle_mean();
+        for v in g.vertices_cloned() {
+            let _ = shortest_directed_cycle_through(g, &v);
+        }
         let _ = HierholzerEulerianCycle::new().eulerian_cycle(g);
     });
     sweep("undirected cycles", undirected, &VALID, |g| {

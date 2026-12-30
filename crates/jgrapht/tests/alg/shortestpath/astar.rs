@@ -178,3 +178,26 @@ fn test_inconsistent_heuristic() {
     let path = AStar::new(&graph, heuristic).path(&3, &2).unwrap().unwrap();
     assert!((path.weight() - 0.9641320715228003).abs() < 1e-9);
 }
+
+#[test]
+fn test_improve_reopened_vertex() {
+    let mut graph = DiGraph::<i32>::simple().weighted();
+    graph.add_vertices(0..5);
+    for (source, target, weight) in [
+        (0, 1, 2.0),
+        (0, 3, 6.0),
+        (1, 2, 1.0),
+        (1, 3, 3.0),
+        (2, 3, 1.0),
+        (2, 4, 6.0),
+    ] {
+        graph.add_weighted_edge(&source, &target, weight).unwrap();
+    }
+    // Admissible but inconsistent. Vertex 3 is closed with distance 6, reopened with distance 5
+    // and then improved to distance 4.
+    let heuristic = |source: &i32, _: &i32| if *source == 1 { 7.0 } else { 0.0 };
+
+    let path = AStar::new(&graph, heuristic).path(&0, &4).unwrap().unwrap();
+    assert_eq!(path.vertex_list(), [0, 1, 2, 4]);
+    assert_eq!(path.weight(), 9.0);
+}

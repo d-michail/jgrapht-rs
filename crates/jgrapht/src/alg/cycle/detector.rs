@@ -14,9 +14,10 @@
 
 use crate::alg::connectivity::KosarajuStrongConnectivityInspector;
 use crate::alg::interfaces::StrongConnectivityAlgorithm;
+use crate::alg::shortestpath::{Dijkstra, ShortestPathAlgorithm};
 use crate::error::{GraphError, Result};
-use crate::graph::OutgoingGraph;
 use crate::graph::{DirectedGraph, Graph, GraphExt};
+use crate::graph::{IncomingGraph, OutgoingGraph};
 use crate::traverse::{Core, CrossComponentIterator, DfsStrategy, Strategy};
 use crate::walk::GraphWalk;
 use indexmap::IndexSet;
@@ -166,6 +167,50 @@ impl<'g, G: DirectedGraph + 'g + OutgoingGraph> CycleDetector<'g, G> {
             .and_then(|r| r.1)
             .unwrap_or_default()
     }
+}
+
+/// A minimum-weight directed cycle through `vertex` (`Cycles.shortestDirectedCycleThrough`).
+///
+/// The cycle starts and ends at `vertex` and has at least one edge; self-loops and parallel edges
+/// are allowed. The result is `None` if no cycle contains the vertex. Among cycles of equal weight,
+/// the one that ends with the first incoming edge of `vertex` is returned.
+///
+/// Every cycle through `vertex` ends with one of its incoming edges, and a shortest path from
+/// `vertex` to the source of that edge gives the best cycle for it. The running time is that of one
+/// single-source Dijkstra computation plus `O(d + k)` for the `d` incoming edges and the `k` edges
+/// of the cycle.
+///
+/// # Errors
+///
+/// Returns [`GraphError::VertexNotFound`] if `vertex` is not in the graph, and
+/// [`GraphError::InvalidWeight`] if an edge reachable from it has a negative or NaN weight.
+pub fn shortest_directed_cycle_through<G: DirectedGraph + OutgoingGraph + IncomingGraph>(
+    graph: &G,
+    vertex: &G::Vertex,
+) -> Result<Option<GraphWalk<G::Vertex, G::Edge>>> {
+    let paths = Dijkstra::new(graph).single_source(vertex)?;
+    let mut best = f64::INFINITY;
+    let mut closing = None;
+    for (edge, source) in graph.incoming_of(vertex) {
+        let Some(distance) = paths.weight(source) else {
+            continue;
+        };
+        let weight = distance + graph.weight_of(edge);
+        if weight < best {
+            best = weight;
+            closing = Some((edge, source));
+        }
+    }
+    let Some((edge, source)) = closing else {
+        return Ok(None);
+    };
+    let mut cycle = paths.path(source).ok_or(GraphError::Internal(
+        "a vertex with a distance has a shortest path",
+    ))?;
+    cycle.vertices.push(vertex.clone());
+    cycle.edges.push(edge.clone());
+    cycle.weight = best;
+    Ok(Some(cycle))
 }
 
 /// `Cycles.simpleCycleToGraphPath`: orders the edges of a simple cycle into a closed walk.

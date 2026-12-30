@@ -5,6 +5,17 @@ All notable changes to jgrapht-rs are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Both crates, `jgrapht` and `jgrapht-io`, share one
 version.
 
+## [Unreleased]
+
+### Added
+
+- `alg::cycle::shortest_directed_cycle_through`: a minimum-weight directed cycle through a given
+  vertex, from jgrapht/jgrapht#1446.
+
+### Fixed
+
+- The rustdoc of `ClusteringCoefficient` gave a wrong running time (jgrapht/jgrapht#1439).
+
 ## [1.3.2] - 2026-12-27
 
 ### Added

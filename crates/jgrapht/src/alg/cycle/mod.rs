@@ -32,6 +32,7 @@
 //! | a basis of the cycle space | [`PatonCycleBase`], [`StackBFSFundamentalCycleBasis`], [`QueueBFSFundamentalCycleBasis`] |
 //! | an Eulerian cycle | [`HierholzerEulerianCycle`] |
 //! | the shortest closed walk that uses every edge | [`ChinesePostman`] |
+//! | a minimum-weight directed cycle through a given vertex | [`shortest_directed_cycle_through`] |
 //! | the cycle with the smallest mean weight | [`HowardMinimumMeanCycle`] |
 //! | to test chordality, weak chordality or the Berge property | [`ChordalityInspector`], [`WeakChordalityInspector`], [`BergeGraphInspector`] |
 //! | minimal vertex separators | [`MinimalVertexSeparatorFinder`] |
@@ -54,7 +55,7 @@ pub use basis::{
 pub use berge::{BergeCertificate, BergeGraphInspector};
 pub use chinese_postman::ChinesePostman;
 pub use chordality::{ChordalityInspector, IterationOrder};
-pub use detector::{CycleDetector, simple_cycle_to_graph_path};
+pub use detector::{CycleDetector, shortest_directed_cycle_through, simple_cycle_to_graph_path};
 pub use eulerian::{EulerianCycleAlgorithm, HierholzerEulerianCycle};
 pub use howard::{HowardMinimumMeanCycle, MinimumCycleMeanAlgorithm};
 pub use separator::MinimalVertexSeparatorFinder;

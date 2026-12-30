@@ -551,6 +551,34 @@ mod biconnectivity_inspector {
     }
 
     #[test]
+    fn test_long_path_does_not_use_call_stack() {
+        let n = 10_000;
+        let mut g = UGraph::<usize>::simple().with_vertex_factory(|i| i as usize);
+        Linear(n).generate_graph(&mut g, None).unwrap();
+        let inspector = BiconnectivityInspector::new(&g);
+        assert_eq!(inspector.cutpoints().len(), n - 2);
+        assert!(!inspector.cutpoints().contains(&0));
+        assert!(!inspector.cutpoints().contains(&(n - 1)));
+        assert_eq!(inspector.bridges().len(), n - 1);
+        assert_eq!(inspector.blocks().len(), n - 1);
+        assert_eq!(inspector.blocks_of(&(n / 2)).unwrap().len(), 2);
+        assert_eq!(inspector.connected_components().len(), 1);
+    }
+
+    #[test]
+    fn test_long_cycle_does_not_use_call_stack() {
+        let n = 10_000;
+        let mut g = UGraph::<usize>::simple().with_vertex_factory(|i| i as usize);
+        Ring(n).generate_graph(&mut g, None).unwrap();
+        let inspector = BiconnectivityInspector::new(&g);
+        assert!(inspector.is_biconnected());
+        assert!(inspector.cutpoints().is_empty());
+        assert!(inspector.bridges().is_empty());
+        assert_eq!(inspector.blocks().len(), 1);
+        assert_eq!(inspector.blocks()[0].len(), n);
+    }
+
+    #[test]
     fn test_not_biconnected() {
         let g = string_graph(&[
             ("0", "2"),

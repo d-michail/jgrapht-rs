@@ -145,6 +145,33 @@ mod exporter_test {
     }
 
     #[test]
+    fn vertex_ids_are_refreshed_between_exports() {
+        let mut graph = DiGraph::<i32>::simple();
+        graph.add_vertex(1);
+        graph.add_vertex(2);
+        graph.add_edge(&1, &2).unwrap();
+        let prefix = Arc::new(Mutex::new("old"));
+        let current = prefix.clone();
+        let mut exporter = DotExporter::with_vertex_id_provider(move |v: &i32| {
+            format!("{}{v}", current.lock().unwrap())
+        });
+        let first = exporter.export_to_string(&graph).unwrap();
+        assert!(first.contains("old1 -> old2;"));
+
+        *prefix.lock().unwrap() = "new";
+        assert_eq!(
+            exporter.export_to_string(&graph).unwrap(),
+            "strict digraph G {\n  new1;\n  new2;\n  new1 -> new2;\n}\n"
+        );
+
+        *prefix.lock().unwrap() = "invalid-id";
+        assert!(matches!(
+            exporter.export_to_string(&graph),
+            Err(jgrapht_io::IoError::Export(_))
+        ));
+    }
+
+    #[test]
     fn different_graph_id() {
         let graph = UGraph::<String>::simple();
         let mut exporter = DotExporter::<String, DefaultEdge>::new();

@@ -256,6 +256,21 @@ fn salton_prediction() {
     );
 }
 
+/// The product of the two degrees does not fit in 32 bits.
+#[test]
+fn salton_prediction_with_large_degrees() {
+    let n = 50_000;
+    // a simple graph would scan the neighbours of 0 and 1 for every new edge
+    let mut g = UGraph::<i32>::multi();
+    g.add_vertices(0..n + 2);
+    for i in 2..n + 2 {
+        g.add_edge(&0, &i).unwrap();
+        g.add_edge(&1, &i).unwrap();
+    }
+    let score = SaltonIndexLinkPrediction::new(&g).predict(&0, &1).unwrap();
+    assert!((score - 1.0).abs() < 1e-9);
+}
+
 #[test]
 fn salton_invalid_prediction() {
     assert!(is_not_well_defined(alg_on(&two_isolated(), |g| {

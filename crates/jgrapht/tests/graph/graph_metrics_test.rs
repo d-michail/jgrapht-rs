@@ -160,6 +160,38 @@ fn test_multi_graph_undirected() {
 }
 
 #[test]
+fn test_multi_graph_undirected_two_vertices() {
+    let mut graph = UGraph::<i32>::multi();
+    graph.add_vertices(0..2);
+    graph.add_edge(&0, &1).unwrap();
+    assert_eq!(girth(&graph), None);
+    graph.add_edge(&0, &1).unwrap();
+    assert_eq!(girth(&graph), Some(2));
+}
+
+#[test]
+fn test_multi_graph_undirected_parallel_edges_between_last_vertices() {
+    let mut graph = UGraph::<i32>::multi();
+    graph.add_vertices(0..3);
+    for (a, b) in [(0, 1), (1, 2), (1, 2)] {
+        graph.add_edge(&a, &b).unwrap();
+    }
+    assert_eq!(girth(&graph), Some(2));
+}
+
+#[test]
+fn test_multi_graph_undirected_triangle() {
+    let mut graph = UGraph::<i32>::multi();
+    graph.add_vertices(0..3);
+    for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+        graph.add_edge(&a, &b).unwrap();
+    }
+    assert_eq!(girth(&graph), Some(3));
+    graph.add_edge(&1, &2).unwrap();
+    assert_eq!(girth(&graph), Some(2));
+}
+
+#[test]
 fn test_multi_graph_directed() {
     let mut graph = DiGraph::<i32>::multi();
     graph.add_vertices(0..4);
@@ -353,4 +385,29 @@ fn test_multiple_edges_2() {
         g.add_edge_with_vertices(a, b).unwrap();
     }
     assert_eq!(number_of_triangles(&g), 8);
+}
+
+/// `n` isolated vertices `v0`, `v1`, ...; edges are then added with separately allocated names.
+fn string_vertices(n: usize) -> UGraph<String> {
+    let mut g = UGraph::<String>::pseudo();
+    g.add_vertices((0..n).map(|i| format!("v{i}")));
+    g
+}
+
+#[test]
+fn test_count_triangles_with_equal_vertex_instances() {
+    let mut g = string_vertices(16);
+    for (a, b) in [("v0", "v1"), ("v1", "v2"), ("v2", "v0")] {
+        g.add_edge(&a.to_string(), &b.to_string()).unwrap();
+    }
+    assert_eq!(number_of_triangles(&g), 1);
+}
+
+#[test]
+fn test_count_triangles_with_equal_vertex_instances_and_self_loops() {
+    let mut g = string_vertices(36);
+    for (a, b) in [("v0", "v1"), ("v0", "v0"), ("v1", "v1")] {
+        g.add_edge(&a.to_string(), &b.to_string()).unwrap();
+    }
+    assert_eq!(number_of_triangles(&g), 0);
 }
